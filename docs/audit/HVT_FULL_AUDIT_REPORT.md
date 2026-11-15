@@ -1,25 +1,25 @@
 # HVT Ground-Truth Complete Technical Audit Report
 
-> **Latest Commit:** `4b2976db350ab34c090931fb4db7525bded042ea`  
-> **Last Synchronized:** `2026-11-13 10:36:57 UTC`  
+> **Latest Commit:** `2331f4e6ac2a285041b9ceafef0ca1e2c18af68d`  
+> **Last Synchronized:** `2026-11-15 06:48:08 UTC`  
 > **Total Chapters:** 10  
-> **Total Volume:** 22,248 words (192,083 characters)  
+> **Total Volume:** 23,988 words (204,906 characters)  
 
 ## Table of Contents
 
 | # | Chapter | Word Count | Direct Link |
 |---|---|---|---|
-| 01 | 00 Summary | 1,880 words | [00-summary.md](#00-summary) |
-| 02 | 01 Architecture And Data | 3,263 words | [01-architecture-and-data.md](#01-architecture-and-data) |
+| 01 | 00 Summary | 2,489 words | [00-summary.md](#00-summary) |
+| 02 | 01 Architecture And Data | 3,534 words | [01-architecture-and-data.md](#01-architecture-and-data) |
 | 03 | 02 Features And Endpoints | 3,800 words | [02-features-and-endpoints.md](#02-features-and-endpoints) |
-| 04 | 03 Tokens Sessions Passkeys | 3,352 words | [03-tokens-sessions-passkeys.md](#03-tokens-sessions-passkeys) |
-| 05 | 04 Security | 2,104 words | [04-security.md](#04-security) |
-| 06 | 05 Live Behavior | 2,553 words | [05-live-behavior.md](#05-live-behavior) |
-| 07 | 06 Testing Ops Quality | 1,269 words | [06-testing-ops-quality.md](#06-testing-ops-quality) |
+| 04 | 03 Tokens Sessions Passkeys | 2,454 words | [03-tokens-sessions-passkeys.md](#03-tokens-sessions-passkeys) |
+| 05 | 04 Security | 2,541 words | [04-security.md](#04-security) |
+| 06 | 05 Live Behavior | 3,191 words | [05-live-behavior.md](#05-live-behavior) |
+| 07 | 06 Testing Ops Quality | 1,545 words | [06-testing-ops-quality.md](#06-testing-ops-quality) |
 | 08 | 07 Roadmap Readiness | 1,351 words | [07-roadmap-readiness.md](#07-roadmap-readiness) |
-| 09 | 08 Unknowns And Surprises | 1,271 words | [08-unknowns-and-surprises.md](#08-unknowns-and-surprises) |
+| 09 | 08 Unknowns And Surprises | 1,678 words | [08-unknowns-and-surprises.md](#08-unknowns-and-surprises) |
 | 10 | 09 Fe2Proposal Audit | 1,405 words | [09-fe2proposal-audit.md](#09-fe2proposal-audit) |
-| | **TOTAL** | **22,248 words** | |
+| | **TOTAL** | **23,988 words** | |
 
 ---
 
@@ -27,10 +27,10 @@
 
 # HVT Ground Truth Code Audit: Executive Summary
 
-**Commit Audited:** `1c05dcff9e9b9f723adfbce6ed02ed74d6358bb0` [VERIFIED git rev-parse HEAD]  
-**Branch:** `release/v0.2.0-prep` [VERIFIED git status]  
-**Date Audited:** November 5, 2026 [VERIFIED git log -1]  
-**Auditor Mode:** Read-Only Verification Engine  
+**Commit Audited:** `2331f4e6ac2a285041b9ceafef0ca1e2c18af68d` (backend) / `5bcfb09` (frontend `hvt-fr`) [VERIFIED git rev-parse HEAD]  
+**Branch:** `main` [VERIFIED git status]  
+**Date Audited:** November 14, 2026 (original baseline November 5, 2026) [VERIFIED git log -1]  
+**Auditor Mode:** Read-Only Verification Engine + Live Remediation Pass  
 
 ---
 
@@ -72,6 +72,23 @@ This report reflects code-verified reality extracted from direct source inspecti
 | **14** | **WebAuthn Multiple Customer Domain Support (RESOLVED in Step 5)**<br>Resolved in Step 5: WebAuthn RP ID resolution derived across multi-tenant customer domains, preview environments, localhost origins, CORS preflight options, and WebAuthn assertion ceremonies. Tested across 13 test suites. | Resolved Functional Limitation | [VERIFIED hvt/apps/authentication/passkey_views.py], [VERIFIED tests/test_passkey_origins.py] |
 | **15** | **Single Organization / Workspace Model**<br>Users belong to exactly one organization (`User.organization`). An end-user workspace construct (a user belonging to multiple companies within a customer's single project) does not exist in the data model today. | Roadmap Architecture Gap | [VERIFIED hvt/apps/users/models.py:49-55], [VERIFIED hvt/apps/organizations/views.py:309-312] |
 
+### November 14, 2026 Update: Production Bug-Fix Pass (Live-Verified)
+
+A remediation pass against the running stack (backend on `:8001` with seeded SQLite, frontend on `:5174`, browser automation + headless captures) produced the following new findings. Full evidence lives in `docs/audit/05-live-behavior.md` section 7 and `docs/audit/dashboard-audit.md` section 13.
+
+| # | Finding | Status | Evidence |
+| :--- | :--- | :--- | :--- |
+| **16** | **Passkey registration broken across Gunicorn workers.** WebAuthn challenges lived in per-process `LocMemCache`; with 3 workers, `options` and `verify` landed on different processes ("challenge expired or not found"). Replaced with DB-backed `WebAuthnChallenge` (migration `0018`, UUID challenge key, 300s TTL, single-use, purpose/user/project scoping). | RESOLVED | [VERIFIED hvt/apps/authentication/passkey_views.py:145-184], [RAN live options -> 200 + challenge row persisted; 186/186 tests OK] |
+| **17** | **Production deploy blocker: missing `HVT_JWT_PRIVATE_KEY`.** `jwt_keys.py` now atomically generates and persists an RSA key (mkstemp 0600 + fsync + `os.link`, race-safe) when the env key is unset in production, so `migrate` and Gunicorn boot succeed. Explicit env key still wins; a mistyped non-empty key fails loudly with `ImproperlyConfigured`. | RESOLVED | [VERIFIED hvt/apps/authentication/jwt_keys.py:71-142], [RAN tests/test_asymmetric_tokens.py -> 25 tests OK] |
+| **18** | **`AuditLog.log` crashed on UUID/datetime event data.** Django JSONField's default encoder raised `TypeError` on non-JSON-native types; event data is now normalized via `json.loads(json.dumps(..., default=str))`. | RESOLVED | [VERIFIED hvt/apps/authentication/models.py:255] |
+| **19** | **Login-page social buttons dead in production.** `Login.jsx` never fetched the provider list, so `startSocialSignIn` silently returned false (Signup worked because it fetched providers). Login now fetches providers and shows a toast when a provider is unconfigured. | RESOLVED | [VERIFIED hvt-fr/src/pages/auth/Login.jsx], [RAN browser click -> toast "Google sign-in is not available yet."] |
+| **20** | **Deploy env guards match empty values (OPEN).** `.github/workflows/deploy.yml:47,52` and `deploy/deploy.sh:12,17` use `grep -q '^HVT_JWT_PRIVATE_KEY='`, which passes on `HVT_JWT_PRIVATE_KEY=` (empty). Recommended fix: `grep -Eq '^HVT_JWT_PRIVATE_KEY=.+'`. CI/deploy scripts NOT modified pending approval. | OPEN — recommendation | [VERIFIED .github/workflows/deploy.yml:47,52; deploy/deploy.sh:12,17] |
+| **21** | **Frontend refresh tokens in `localStorage` (OPEN).** Contradicts the earlier dashboard-audit claim of cookie-only refresh storage; XSS-exfiltratable. Recommend moving refresh flow fully to the httpOnly cookie path. | OPEN — security finding | [VERIFIED hvt-fr/src/lib/hvt.js:113,148-149] |
+| **22** | **False Python/Go SDK claims removed.** Footer, landing quickstart tabs, and feature pages advertised SDKs that do not exist. Footer now lists the TypeScript SDK + HTTP API only; FastAPI/Go examples rewritten as real JWKS verification code (PyJWT `PyJWKClient`; `golang-jwt` + `keyfunc`), not fictional clients. | RESOLVED | [VERIFIED hvt-fr/src/components/layout/Footer.jsx, Landing.jsx, FeatureEnginePage.jsx], [RAN browser DOM checks] |
+| **23** | **Roles & App Access page unbounded length + silent truncation.** 150 permissions / 120 roles rendered fully (or truncated at `page_size: 100`). Now: full pagination in the API client, search, 6-row previews with show-all/show-less, collapsible badge groups; every record reachable. | RESOLVED | [VERIFIED hvt-fr/src/components/dashboard/ProjectAccessManager.jsx, src/api/organizations.js], [RAN browser: search, show-all -> 120 roles, page=2 fetches in backend log] |
+
+Additional UX fixes verified in the same pass: settings sidebar deep-links highlight exactly one item (`aria-current`), readable violet "Signup open" badge, API Keys button renamed "Create new API key", animated ASCII padlock hero with pause control and reduced-motion support. Backend suite: 186/186 OK (30.1s); frontend ESLint clean and production build passes.
+
 ---
 
 ## WHAT WE DON'T KNOW
@@ -106,6 +123,8 @@ This report reflects code-verified reality extracted from direct source inspecti
 9. **"Why are TOTP secrets stored in plaintext in the database while social provider client secrets are encrypted with MultiFernet?"**
 10. **"Why does the codebase maintain both `schema.json` / `schema.yml` at the repository root and `hvt.schema.json` in CLI tests, and which schema is the true canonical specification?"**
 
+> **Status note (November 14, 2026):** Questions 2, 3, 4, 5, 6 and 7 are fully resolved and covered by tests/webhooks/SSRF/outbox/passkey suites (see findings 2-5 and 16 above and `docs/audit/03/04/06`). Question 1's "0-Test CI Blindspot" is resolved (`.github/workflows/ci.yml:79-84`). Questions 8 and 9 remain open as roadmap items. New open items from the November 14 pass: deploy-script empty-value guards (finding 20) and `localStorage` refresh-token storage (finding 21).
+
 
 ---
 
@@ -113,9 +132,9 @@ This report reflects code-verified reality extracted from direct source inspecti
 
 # 01: Architecture, Multi-Tenancy & Data Model Audit
 
-**Commit Audited:** `1c05dcff9e9b9f723adfbce6ed02ed74d6358bb0` [VERIFIED git rev-parse HEAD]  
+**Commit Audited:** `2331f4e6ac2a285041b9ceafef0ca1e2c18af68d` + uncommitted working-tree fixes [VERIFIED git rev-parse HEAD, git status]  
 **Branch:** `release/v0.2.0-prep` [VERIFIED git status]  
-**Date Audited:** November 5, 2026 [VERIFIED git log -1]  
+**Date Audited:** November 14, 2026 (prior pass: November 5, 2026)  
 
 ---
 
@@ -267,6 +286,10 @@ HVT declares 20 models across its three internal domain applications.
 ##### 21. `PersonalAccessToken` (`db_table = "auth_personal_access_tokens"`) [VERIFIED `hvt/apps/authentication/models.py:433-540`, `hvt/apps/authentication/migrations/0017_personalaccesstoken.py:1-45`]
 * **Fields:** `id` (UUID PK), `user` (`ForeignKey("users.User", on_delete=CASCADE, related_name="personal_access_tokens")`), `project` (`ForeignKey("organizations.Project", on_delete=CASCADE, null=True, blank=True, related_name="personal_access_tokens")`), `name` (CharField 120), `environment` (CharField 10, choices: `test`, `live`), `prefix` (CharField 32, indexed), `hashed_token` (CharField 64, indexed), `scopes` (JSONField default=list), `created_at` (DateTimeField auto_now_add=True), `expires_at` (DateTimeField null=True, indexed), `last_used_at` (DateTimeField null=True), `revoked_at` (DateTimeField null=True, indexed), `revoked_reason` (CharField 64).
 * **Mechanics:** Raw token string formatted as `hvt_pat_<env>_<64-hex>`. Plaintext secret is shown once upon creation and hashed via SHA-256 before storage. Authenticated via `PersonalAccessTokenAuthentication` with Bearer, Token, or X-PAT headers. Duck-types JWT claims dictionary via `.get()` and `__getitem__` for runtime permission checking [VERIFIED `tests/test_personal_access_tokens.py:1-285`].
+
+##### 22. `WebAuthnChallenge` (`db_table = "auth_webauthn_challenges"`) (NEW Nov 14) [VERIFIED `hvt/apps/authentication/models.py:360-401`, `hvt/apps/authentication/migrations/0018_webauthnchallenge.py`]
+* **Fields:** `id` (UUID PK, doubles as the `challenge_key` returned to clients), `user` (`ForeignKey("users.User", on_delete=CASCADE, null=True, blank=True, related_name="webauthn_challenges")`), `project` (`ForeignKey("organizations.Project", on_delete=CASCADE, null=True, blank=True, related_name="webauthn_challenges")`), `purpose` (CharField 32, choices: `control_registration`, `control_authentication`, `runtime_registration`, `runtime_authentication`), `challenge` (CharField 128, Base64URL bytes), `expires_at` (DateTimeField, indexed), `created_at` (auto_now_add). Ordering `-created_at`.
+* **Mechanics:** Single-use WebAuthn ceremony challenges persisted in the database instead of the per-process cache, so a challenge issued by one Gunicorn worker can be verified by another. TTL 300s; expired rows pruned on issue; row deleted on successful verification; purpose/user/project-scoped lookup [VERIFIED `hvt/apps/authentication/passkey_views.py:145-184`].
 ---
 
 ### 3. Multi-Tenancy Isolation & Queryset Scoping Analysis
@@ -294,7 +317,7 @@ Multi-tenancy isolation in HVT is enforced through a dual identity partition in 
 The database schema has 49 custom local migrations applied in sequence [VERIFIED `manage.py showmigrations`]:
 * **`hvt.apps.users` (6 migrations):** Initial user model (`0001`), remove legacy email verified field (`0002`), add `is_test` (`0003`), add `role` (`0004`), add `project` foreign key (`0005`), enforce composite unique constraint `uniq_user_email_per_project` and conditional `uniq_user_email_when_project_null` (`0006`).
 * **`hvt.apps.organizations` (28 migrations):** Initial orgs (`0001`), API keys (`0002`), org owner (`0003`), key scopes (`0004`), environments (`0005-0010`), webhooks (`0007, 0008, 0011, 0015`), invitations (`0012`), projects and project-scoped keys (`0013`), social provider configs (`0014`), RBAC permissions and roles (`0016, 0017`), key expiry webhook tracking (`0018`), project frontend URL (`0019`), allowed origins (`0020`), runtime invitations (`0021`), social provider choices (`0022`), `managed_by` manifest tracking (`0023`), MultiFernet secret encryption backfill (`0024`), key types (`runtime` vs `management`) (`0025`), project passkey relying party ID (`passkey_rp_id`) (`0026`), project email config and transactional outbox task queue (`0027`), SHA-256 invitation token hashing backfill (`0028`).
-* **`hvt.apps.authentication` (15 migrations):** Initial audit logs (`0001-0005`), allauth verified email constraint drops (`0006-0007`), TOTP devices (`0010`), WebAuthn credentials and magic link tokens (`0011`), audit event expansion (`0012`), EncryptedTextField for TOTPDevice secret (`0013`), idempotent backfill of encrypted TOTP secrets (`0014`), TOTP backup codes model and audit events (`0015`).
+* **`hvt.apps.authentication` (18 migrations):** Initial audit logs (`0001-0005`), allauth verified email constraint drops (`0006-0007`), TOTP devices (`0010`), WebAuthn credentials and magic link tokens (`0011`), audit event expansion (`0012`), EncryptedTextField for TOTPDevice secret (`0013`), idempotent backfill of encrypted TOTP secrets (`0014`), TOTP backup codes model and audit events (`0015`), user sessions (`0016`), personal access tokens (`0017`), **DB-backed WebAuthn challenges (`0018`, Nov 14)** [VERIFIED `hvt/apps/authentication/migrations/`, RAN `manage.py migrate` -> Applying authentication.0018_webauthnchallenge... OK].
 
 ---
 
@@ -306,7 +329,7 @@ The following environment variables are recognized across `hvt/settings.py` and 
 | :--- | :--- | :--- |
 | `DEBUG` | Django Settings | Enables debug mode and relaxed local CORS/CSRF defaults |
 | `SECRET_KEY` | Django Settings | Symmetric cryptographic master secret for sessions and legacy token fallback |
-| `HVT_JWT_PRIVATE_KEY` | Authentication App | RSA 2048-bit private key PEM (or path) for asymmetric RS256 JWT signing |
+| `HVT_JWT_PRIVATE_KEY` | Authentication App | RSA 2048-bit private key PEM (or path) for asymmetric RS256 JWT signing. **Nov 14:** when unset in production, a persistent key is auto-generated at `BASE_DIR/jwt_signing_key.pem` (0600, atomic publish); a mistyped non-empty value raises `ImproperlyConfigured` [VERIFIED `hvt/apps/authentication/jwt_keys.py:71-142`] |
 | `HVT_JWT_PUBLIC_KEY` | Authentication App | RSA 2048-bit public key PEM (optional; auto-derived from private key) |
 | `HVT_JWT_KEY_ID` | Authentication App | Explicit Key ID (kid) stamped into token headers (default: sha256 fingerprint) |
 | `HVT_JWT_ISSUER` | Authentication App | Canonical JWT issuer URL (iss claim; default: FRONTEND_URL or api.hvts.app) |
@@ -388,6 +411,8 @@ The following environment variables are recognized across `hvt/settings.py` and 
 1. **Docker Compose Missing Encryption Keys (RESOLVED):** Resolved: Configured `HVT_ENCRYPTION_KEYS` and `HVT_JWT_PRIVATE_KEY` environment bindings in `docker-compose.yml` and added a dedicated `worker` container service running `python manage.py run_worker` for transactional outbox asynchronous task processing (emails and webhooks) [VERIFIED `docker-compose.yml:38-72`].
 2. **Zero Async Background Workers (RESOLVED in Step 6):** Initial implementation relied on ad-hoc detached Python threads (`threading.Thread`) for webhooks and emails. Step 6 implemented a resilient transactional database Outbox task engine (`OutboxTask` table) with `select_for_update(skip_locked=True)` worker concurrency, automated exponential backoff retries, stale lock reclamation, and management commands `process_outbox` and `run_worker` [VERIFIED `hvt/apps/organizations/tasks.py:193-249`].
 3. **Absence of User Workspace Join Table:** While the system allows users to belong to an organization and assigned to projects, there is no many-to-many model allowing a single runtime user to belong to multiple sub-workspaces or teams within a single project [VERIFIED `hvt/apps/users/models.py:49-63`].
+4. **LocMemCache × 3 Workers Is a Production Topology Trap (RESOLVED for passkeys Nov 14):** With `USE_REDIS_CACHE` unset, every Gunicorn worker has its own cache. Any state written to the cache in request A and read in request B (WebAuthn challenges, formerly) is a coin flip. Passkey challenges moved to the database (`WebAuthnChallenge`, migration 0018). Rate limiting and session hot-path caches still degrade to per-worker semantics until Redis is enabled [VERIFIED `hvt/settings.py:323-344`, `deploy/gunicorn.service:12`, `entrypoint.sh:30`].
+5. **Deployment Blocker: Missing HVT_JWT_PRIVATE_KEY (RESOLVED Nov 14):** Production `migrate` failed system check `hvt.E002` because the server `.env` lacked the key. `get_jwt_private_key_pem` now auto-generates a persistent shared key file in production; explicit configuration remains recommended [VERIFIED `hvt/apps/authentication/jwt_keys.py:109-142`, RAN `manage.py test tests.test_asymmetric_tokens` -> 25 OK].
 
 
 ---
@@ -677,9 +702,9 @@ The following comprehensive table inventories the primary endpoint families acro
 
 # 03: Tokens, Sessions & Passkeys Audit
 
-**Commit Audited:** `1c05dcff9e9b9f723adfbce6ed02ed74d6358bb0` [VERIFIED git rev-parse HEAD]  
-**Branch:** `release/v0.2.0-prep` [VERIFIED git status]  
-**Date Audited:** November 5, 2026 [VERIFIED git log -1]  
+**Commit Audited:** `2331f4e6ac2a285041b9ceafef0ca1e2c18af68d` + uncommitted working-tree fixes [VERIFIED git rev-parse HEAD, git status]  
+**Branch:** `main` [VERIFIED git branch --show-current]  
+**Date Audited:** November 14, 2026 (prior pass: November 5, 2026)  
 
 ---
 
@@ -709,11 +734,11 @@ When a user logs in successfully via `/api/v1/auth/login/` or `/api/v1/auth/runt
    * **JSON Body Payload:**
      ```json
      {
-       "access": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
-       "refresh": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
+       "access": "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9...",
+       "refresh": "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9...",
        "user": {
          "id": "b5540592-38fd-4d42-9538-c125716f31f4",
-         "email": "user@example.com",
+         "email": "us***@example.com",
          "first_name": "Jane",
          "last_name": "Doe",
          "role": "owner"
@@ -741,8 +766,14 @@ When a user logs in successfully via `/api/v1/auth/login/` or `/api/v1/auth/runt
 ### 2. Token Cryptography, Key Storage & Claims Structure
 
 * **Token Format:** Signed JSON Web Token (JWT) managed by `django-rest-framework-simplejwt` with `HVTAsymmetricTokenBackend` [VERIFIED `hvt/apps/authentication/jwt_backend.py:23-150`].
-* **Signing Algorithm:** Asymmetric `RS256` (RSA Signature with SHA-256, 2048-bit key) with Key ID (`kid`) header [VERIFIED `hvt/apps/authentication/jwt_keys.py:36-60`, `tests/test_asymmetric_tokens.py:40-70`].
-* **Key Storage:** RSA private key loaded from `HVT_JWT_PRIVATE_KEY` (PEM string or file path). In development/testing, an in-memory 2048-bit RSA key pair is automatically generated and cached [VERIFIED `hvt/apps/authentication/jwt_keys.py:62-108`]. Production deployments without a configured private key fail system check `hvt.E002` [VERIFIED `hvt/apps/authentication/jwt_keys.py:175-203`].
+* **Signing Algorithm:** Asymmetric `RS256` (RSA Signature with SHA-256, 2048-bit key) with Key ID (`kid`) header [VERIFIED `hvt/apps/authentication/jwt_keys.py:40-57`, `tests/test_asymmetric_tokens.py:40-70`].
+* **Key Storage (UPDATED Nov 14 — persistent production fallback):** RSA private key loaded from `HVT_JWT_PRIVATE_KEY` (PEM string or file path). Resolution order in `get_jwt_private_key_pem` [VERIFIED `hvt/apps/authentication/jwt_keys.py:109-142`]:
+  1. Explicit `HVT_JWT_PRIVATE_KEY` PEM text or readable file path wins.
+  2. `DEBUG=True` or test runs: cached in-memory 2048-bit RSA key pair (with a RuntimeWarning outside tests) [VERIFIED `hvt/apps/authentication/jwt_keys.py:116-128`].
+  3. **Production with no key configured:** a persistent key is auto-generated at `BASE_DIR/jwt_signing_key.pem` via `tempfile.mkstemp` (mode 0600) + `os.fsync` + atomic `os.link` publish; a concurrent worker that loses the link race loads the winner's key (`FileExistsError` branch), so all Gunicorn workers share one signing key across restarts [VERIFIED `hvt/apps/authentication/jwt_keys.py:71-106`, RAN `manage.py test tests.test_asymmetric_tokens` -> 25 tests OK].
+  4. A **mistyped but non-empty** `HVT_JWT_PRIVATE_KEY` raises `ImproperlyConfigured` instead of silently forking the signing key [VERIFIED `hvt/apps/authentication/jwt_keys.py:130-134`].
+  * This fixes the production deployment blocker where `migrate`/Gunicorn failed system check `hvt.E002` because the server `.env` lacked `HVT_JWT_PRIVATE_KEY`. The system check still exists and now passes via the fallback [VERIFIED `hvt/apps/authentication/jwt_keys.py:244-259`].
+  * **Operational caveat:** the auto-generated file is owned by whichever OS user first runs the process. If the systemd service user differs from the deploy user, the 0600 file may be unreadable to the service; setting an explicit `HVT_JWT_PRIVATE_KEY` in the server `.env` remains the recommended production posture [INFERRED from `deploy/gunicorn.service` User=hvt vs deploy workflow paths].
 * **Public-Key (JWKS) Endpoint:** **SHIPPED.** RFC 7517 compliant JSON Web Key Set published at `GET /.well-known/jwks.json` and `GET /api/v1/auth/.well-known/jwks.json` with CORS (`*`) and `Cache-Control: public, max-age=3600, must-revalidate` [VERIFIED `hvt/apps/authentication/jwks_views.py:9-25`, `tests/test_asymmetric_tokens.py:130-165`].
 * **OIDC Discovery:** Published at `GET /.well-known/openid-configuration` exposing `issuer`, `jwks_uri`, and supported algorithms [VERIFIED `hvt/apps/authentication/jwks_views.py:27-53`].
 * **Offline Verification:** Offline token verification helper provided via `hvt.jwt_verify.verify_hvt_token` for microservices without roundtrips to HVT [VERIFIED `hvt/jwt_verify.py:18-87`].
@@ -754,37 +785,6 @@ When a user logs in successfully via `/api/v1/auth/login/` or `/api/v1/auth/runt
   * `ROTATE_REFRESH_TOKENS = True` [VERIFIED `hvt/settings.py:437`]. Every call to `/token/refresh/` invalidates the old refresh token and issues a new one.
   * `BLACKLIST_AFTER_ROTATION = True` [VERIFIED `hvt/settings.py:438`]. Old refresh tokens are added to `token_blacklist_blacklistedtoken`.
   * **Stateful Session Revocation Check (COMPLETED - Step 7):** Access tokens and refresh tokens embed a unique Session ID (`sid` claim). Authenticated requests perform sub-millisecond session validation in `_OrgClaimVerificationMixin.authenticate` and `HVTTokenRefreshSerializer.validate` using a dual-layer Redis/Django cache registry (`session:active:<sid>`, `session:revoked:<sid>`) backed by persistent PostgreSQL `auth_user_sessions` fallback [VERIFIED `hvt/apps/authentication/sessions.py:143-196`, `hvt/apps/authentication/tokens.py:130-142, 230-242`, `tests/test_session_revocation.py:105-155`]. Revoking a session immediately cuts off existing access tokens on their next request without waiting for the 15-minute expiration window.
-
-#### Decoded Real Login Token (Live Server Capture)
-
-The following header and claims were decoded from a live login token issued during our verified audit session [RAN `scratch/run_cli_and_totp.py`]:
-
-##### Decoded JWT Header [VERIFIED]
-```json
-{
-  "alg": "HS256",
-  "typ": "JWT"
-}
-```
-
-##### Decoded JWT Payload (Claims) [VERIFIED]
-```json
-{
-  "token_type": "access",
-  "exp": 1793892411,
-  "iat": 1793891511,
-  "jti": "ddcc8faa483e417aa1d5c8b4fc4798d8",
-  "user_id": "b5540592-38fd-4d42-9538-c125716f31f4",
-  "org_id": null,
-  "org_slug": "",
-  "project_id": null,
-  "project_slug": "",
-  "role": "member",
-  "email": "to***@example.com",
-  "app_roles": [],
-  "app_permissions": []
-}
-```
 
 #### Issuer (`iss`), Audience (`aud`), & Cross-Project Isolation Analysis
 * **Status:** **BOUND & ISOLATED [VERIFIED `hvt/apps/authentication/tokens.py:20-38, 192-218`].**
@@ -820,23 +820,35 @@ The following header and claims were decoded from a live login token issued duri
 
 WebAuthn binds biometric credentials to an `rp_id` (domain) and `expected_origin` (full URL) to prevent phishing:
 
-1. **RP ID Resolution (`_resolve_rp_id`) [VERIFIED `hvt/apps/authentication/passkey_views.py:37-64`]:**
-   * Step 1: Checks `settings.WEBAUTHN_RP_ID`.
+1. **RP ID Resolution (`_resolve_rp_id`) [VERIFIED `hvt/apps/authentication/passkey_views.py:37-86`]:**
+   * Step 1: Checks `settings.WEBAUTHN_RP_ID` / explicit `project.passkey_rp_id`.
    * Step 2: If a `project` is present and has `frontend_url`, parses `urlparse(project.frontend_url).hostname`.
-   * Step 3: Falls back to `request.headers.get("origin")` or `request.headers.get("referer")`.
+   * Step 3: Matches the request `Origin` against `project.allowed_origins` and uses that hostname.
    * Step 4: Falls back to `request.get_host()`.
-2. **Expected Origin Resolution (`_resolve_expected_origin`) [VERIFIED `hvt/apps/authentication/passkey_views.py:66-100`]:**
-   * Gathers permitted origins from `settings.FRONTEND_URL`, `settings.CORS_ALLOWED_ORIGINS`, and `project.frontend_url`.
-   * Matches incoming `Origin` header against this set.
+2. **Expected Origin Resolution (`_resolve_expected_origin`) [VERIFIED `hvt/apps/authentication/passkey_views.py:89-133`]:**
+   * Gathers permitted origins from `settings.FRONTEND_URL`, `settings.CORS_ALLOWED_ORIGINS`, `project.frontend_url`, and `project.allowed_origins`.
+   * Matches incoming `Origin` header against this set; unapproved origins are never returned.
 
 #### Can Passkeys Work on a Customer's Own Domain?
 
-* **Single Domain Customer Apps (`app.customer.com`):** **YES.** If the customer configures `frontend_url = "https://app.customer.com"`, HVT dynamically resolves `rp_id = "app.customer.com"` and accepts `expected_origin = "https://app.customer.com"`. Biometric passkeys created by the browser validate successfully [VERIFIED `hvt/apps/authentication/passkey_views.py:37-118`].
-* **Multi-Domain Customer Apps (`app.customer.com` + `admin.customer.com`):** **YES (SHIPPED in Step 5).** `_resolve_expected_origin` and `_resolve_rp_id` dynamically inspect `project.allowed_origins` in addition to `project.frontend_url` [VERIFIED `hvt/apps/authentication/passkey_views.py:43-118`]. When a request originates from an approved domain listed in `allowed_origins`, the matching hostname is used for `rp_id` resolution, and the full origin list is validated during registration and authentication verification [VERIFIED `tests/test_passkey_origins.py:23-238`]. Requests from unapproved origins are strictly rejected with HTTP 400 `passkey_verification_failed`.
+* **Single Domain Customer Apps (`app.customer.com`):** **YES.** If the customer configures `frontend_url = "https://app.customer.com"`, HVT dynamically resolves `rp_id = "app.customer.com"` and accepts `expected_origin = "https://app.customer.com"`. Biometric passkeys created by the browser validate successfully [VERIFIED `tests/test_passkey_origins.py`].
+* **Multi-Domain Customer Apps (`app.customer.com` + `admin.customer.com`):** **YES (SHIPPED in Step 5).** `_resolve_expected_origin` and `_resolve_rp_id` dynamically inspect `project.allowed_origins` in addition to `project.frontend_url` [VERIFIED `hvt/apps/authentication/passkey_views.py:37-133`]. When a request originates from an approved domain listed in `allowed_origins`, the matching hostname is used for `rp_id` resolution, and the full origin list is validated during registration and authentication verification [VERIFIED `tests/test_passkey_origins.py`]. Requests from unapproved origins are strictly rejected with HTTP 400 `passkey_verification_failed`.
 
-5. **Passwordless Magic Links: Token Consumption Atomicity [VERIFIED `hvt/apps/authentication/magic_link_views.py:125-140, 250-275`]:**
-   * Tokens are 32-byte cryptographically random URL-safe strings hashed via SHA-256 before storage in `MagicLinkToken`.
-   * Verification and consumption in `MagicLinkVerifyView` (control plane) and `RuntimeMagicLinkVerifyView` (runtime plane) are executed within `transaction.atomic()` using `MagicLinkToken.objects.select_for_update()`, guaranteeing atomic single-use redemption and preventing concurrent double-spend race conditions.
+---
+
+### 5. Session Registry, Device Management & Remote Revocation (COMPLETED - Step 7)
+
+* **Session Model:** `UserSession` (`auth_user_sessions`) records user, project, client IP, raw user agent, parsed human-friendly device name (e.g. `Chrome on macOS`, `Mobile App (Android)`), creation timestamp, and throttled `last_active_at` [VERIFIED `hvt/apps/authentication/models.py:387-424`].
+* **Dual-Layer Invalidation:**
+  1. **Hot Path (Cache):** Explicitly checks `session:revoked:<sid>` (fast reject) and `session:active:<sid>` (fast accept) in Redis/cache with 7-day TTL matching refresh token lifespan.
+  2. **Cold Fallback (PostgreSQL):** On Redis cache miss or restart, validates `UserSession.objects.filter(id=sid, revoked_at__isnull=True)` and warms active cache back up.
+* **Token Claims Stamping:**
+  * Access & refresh tokens carry `"sid": "<session-uuid>"` [VERIFIED `hvt/apps/authentication/tokens.py:39-44`].
+  * SimpleJWT refreshSerializer revalidates the session before issuing fresh tokens and restamps the same `sid` [VERIFIED `hvt/apps/authentication/tokens.py:132-140`].
+* **Endpoints:**
+  * `GET /api/v1/auth/sessions/` / `GET /api/v1/auth/runtime/sessions/`: List connected devices with `is_current` computation comparing request token's `sid` with record ID [VERIFIED `hvt/apps/authentication/session_views.py:21-61`].
+  * `DELETE /api/v1/auth/sessions/<uuid:pk>/` / `DELETE /api/v1/auth/runtime/sessions/<uuid:pk>/`: Instantly revokes a targeted session across cache and database, emitting `AuditLog.EventType.SESSION_REVOKED`.
+  * `POST /api/v1/auth/sessions/revoke-all/` / `POST /api/v1/auth/runtime/sessions/revoke-all/`: Global remote logout revoking all sessions except the requesting `current_sid`, emitting `AuditLog.EventType.SESSION_REVOKED_ALL`.
 
 ---
 
@@ -858,181 +870,26 @@ WebAuthn binds biometric credentials to an `rp_id` (domain) and `expected_origin
 
 ---
 
-## WHAT WE DON'T KNOW
+### 7. WebAuthn Ceremony Challenges: Database-Backed, Multi-Worker Safe (NEW Nov 14)
 
-1. **Token Revocation in Distributed Clusters:** We do not know how token rotation behaves across multi-region database clusters where database write replication lag might allow a blacklisted refresh token to be reused within the replication window.
-2. **Authenticator Backup Sync Tracking:** We cannot verify whether iOS iCloud Keychain or Google Password Manager credential syncing properly increments `sign_count`, as different platform authenticators handle passkey sync counters differently.
+**Root cause of the production error "Passkey registration challenge expired or not found. Please retry.":** challenges were stored in Django's default cache, which is per-process `LocMemCache` unless `USE_REDIS_CACHE=true` [VERIFIED `hvt/settings.py:323-344`], while production runs Gunicorn with `--workers 3` [VERIFIED `deploy/gunicorn.service:12`, `entrypoint.sh:30`]. The options request and the verify request frequently landed on different workers, so the verify worker's cache never contained the challenge.
 
----
-
-## WHAT WE DIDN'T ANTICIPATE
-
-1. **Asymmetric Signing & JWKS (RESOLVED in Step 4):** Replaced legacy symmetric HS256 signing with asymmetric RS256 signing, public JWKS endpoint (/.well-known/jwks.json), OIDC discovery (/.well-known/openid-configuration), Key ID stamping, and offline verification helpers [VERIFIED hvt/apps/authentication/jwt_backend.py:23-150].
-2. **Standard OIDC Claims & Cross-Project Isolation (RESOLVED in Step 4):** Tokens now stamp standard iss, ud, sub, jti, and iat claims, and enforce tenant project matching to eliminate cross-project token replay [VERIFIED hvt/apps/authentication/tokens.py:20-38, 192-218].
-3. **Multi-Domain Passkey Origin Blindspot (RESOLVED in Step 5):** Previously, while Project included an llowed_origins field specifically for CORS on multiple customer domains, the WebAuthn passkey origin resolver completely ignored it, creating an unexpected failure for multi-domain applications. Resolved in Step 5 by updating _resolve_rp_id and _resolve_expected_origin to validate WebAuthn credentials against all domains registered in project.allowed_origins and project.frontend_url [VERIFIED hvt/apps/authentication/passkey_views.py:43-118, 	ests/test_passkey_origins.py].1. **Asymmetric Signing & JWKS (RESOLVED in Step 4):** Replaced legacy symmetric \HS256\ signing with asymmetric \RS256\ signing, public JWKS endpoint (\/.well-known/jwks.json\), OIDC discovery (\/.well-known/openid-configuration\), Key ID stamping, and offline verification helpers [VERIFIED \hvt/apps/authentication/jwt_backend.py:23-150\].
-2. **Standard OIDC Claims & Cross-Project Isolation (RESOLVED in Step 4):** Tokens now stamp standard \iss\, \ud\, \sub\, \jti\, and \iat\ claims, and enforce tenant project matching to eliminate cross-project token replay [VERIFIED \hvt/apps/authentication/tokens.py:20-38, 192-218\].
-3. **Multi-Domain Passkey Origin Blindspot (RESOLVED in Step 5):** Updated \_resolve_rp_id\ and \_resolve_expected_origin\ to validate WebAuthn credentials against all domains registered in \project.allowed_origins\ and \project.frontend_url\ [VERIFIED \hvt/apps/authentication/passkey_views.py:43-118\, \	ests/test_passkey_origins.py\]. & Passkeys Audit
-
-**Commit Audited:** `1c05dcff9e9b9f723adfbce6ed02ed74d6358bb0` [VERIFIED git rev-parse HEAD]  
-**Branch:** `release/v0.2.0-prep` [VERIFIED git status]  
-**Date Audited:** November 5, 2026 [VERIFIED git log -1]  
+**Fix — `WebAuthnChallenge` model (`auth_webauthn_challenges`) [VERIFIED `hvt/apps/authentication/models.py:360-401`, migration `hvt/apps/authentication/migrations/0018_webauthnchallenge.py`]:**
+* UUID primary key doubles as the `challenge_key` returned to the client in every options response (control + runtime, registration + authentication) [VERIFIED `hvt/apps/authentication/passkey_views.py:228-233, 351-356, 539-544, 675-680`].
+* Purpose-scoped (`control_registration`, `control_authentication`, `runtime_registration`, `runtime_authentication`), optionally user-scoped and project-scoped.
+* TTL 300 seconds (`CHALLENGE_TTL_SECONDS`) with indexed `expires_at`; expired rows are opportunistically pruned on every issue [VERIFIED `hvt/apps/authentication/passkey_views.py:145-158`].
+* **Single-use:** the row is deleted immediately after successful verification [VERIFIED `hvt/apps/authentication/passkey_views.py` verify views].
+* **Lookup hardening:** `_lookup_challenge` rejects wrong purpose, expired rows, malformed UUIDs, other users' challenges, and (runtime) other projects' challenges [VERIFIED `hvt/apps/authentication/passkey_views.py:161-174`, RAN `manage.py test tests.test_passkey_challenges` -> 11 tests OK including cross-user and cross-project rejection].
+* **Old-SDK fallback:** registration verify without a `challenge_key` (the published `@hvt/sdk` 0.2.0 `registerPasskey` does not echo it) falls back to the caller's latest unexpired registration challenge, scoped to user and project [VERIFIED `hvt/apps/authentication/passkey_views.py:177-184, 252-256, 559-566`, `hvt-sdk/src/index.js` registerPasskey].
+* **Live verification:** control-plane options returned 200 with `challenge_key` and a persisted DB row; verify with a dummy credential failed at WebAuthn attestation parsing (`client_data_json missing required property "type"`), NOT at challenge lookup — proving the lookup path works end to end [RAN browser fetch against dev server -> 200 options + 400 verification_failed].
+* Multi-worker safety is proven by tests that call `cache.clear()` between options and verify and still succeed [VERIFIED `tests/test_passkey_challenges.py`].
 
 ---
 
-### Terminology Primer
-* **Bearer Token:** A security token where the presenter (bearer) is granted access simply by presenting the token in the `Authorization: Bearer <token>` HTTP header, without proving possession of a private cryptographic key.
-* **HttpOnly & Secure Cookies:** Browser cookie attributes that prevent client-side JavaScript from accessing the cookie (`HttpOnly`, mitigating XSS token theft) and ensure the cookie is only transmitted over encrypted HTTPS connections (`Secure`).
-* **SameSite Cookie Policy:** Instructs the browser whether to send cookies with cross-site requests (`SameSite=Strict`, `SameSite=Lax`, or `SameSite=None`). Frontends running on different origins require `SameSite=None; Secure`.
-* **Standard JWT Claims:**
-  * `iss` (Issuer): Identifies the principal that issued the JWT.
-  * `aud` (Audience): Identifies the recipients that the JWT is intended for.
-  * `sub` (Subject): The principal that is the subject of the JWT (user ID).
-  * `exp` (Expiration Time): Timestamp after which the token must not be accepted.
-  * `iat` (Issued At): Timestamp when the token was created.
-  * `jti` (JWT ID): Unique identifier providing a means to prevent token replay attacks.
-* **COSE (CBOR Object Signing and Encryption):** A compact binary format used in WebAuthn to represent public cryptographic keys.
+### 8. Passwordless Magic Links: Token Consumption Atomicity [VERIFIED `hvt/apps/authentication/magic_link_views.py:125-140, 250-275`]
 
----
-
-## WHAT WE KNOW
-
-### 1. What Authentication & Login Endpoints Return
-
-When a user logs in successfully via `/api/v1/auth/login/` or `/api/v1/auth/runtime/login/`, the response depends on the account's MFA state [VERIFIED `hvt/api/v1/serializers/users.py:345-420`, `hvt/apps/authentication/views.py:530-580`]:
-
-1. **Standard Login (No MFA Active):**
-   * **HTTP Status:** `200 OK`
-   * **JSON Body Payload:**
-     ```json
-     {
-       "access": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
-       "refresh": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
-       "user": {
-         "id": "b5540592-38fd-4d42-9538-c125716f31f4",
-         "email": "user@example.com",
-         "first_name": "Jane",
-         "last_name": "Doe",
-         "role": "owner"
-       }
-     }
-     ```
-   * **HTTP Response Headers:** Sets two HttpOnly session cookies:
-     * `Set-Cookie: auth-token=<access_jwt>; HttpOnly; Path=/; SameSite=None; Secure`
-     * `Set-Cookie: refresh-token=<refresh_jwt>; HttpOnly; Path=/api/v1/auth/token/refresh/; SameSite=None; Secure`
-
-2. **MFA-Gated Login (TOTP Enabled):**
-   * **HTTP Status:** `200 OK`
-   * **JSON Body Payload:**
-     ```json
-     {
-       "mfa_required": true,
-       "mfa_token": "eyJhbGciOi...",
-       "detail": "Two-factor authentication code required."
-     }
-     ```
-   * *Note:* No JWT or session cookies are issued until the client submits `{mfa_token, code}` to `/api/v1/auth/mfa/totp/login/`.
-
----
-
-### 2. Token Cryptography, Key Storage & Claims Structure
-
-* **Token Format:** Signed JSON Web Token (JWT) managed by `django-rest-framework-simplejwt` with `HVTAsymmetricTokenBackend` [VERIFIED `hvt/apps/authentication/jwt_backend.py:23-150`].
-* **Signing Algorithm:** Asymmetric `RS256` (RSA Signature with SHA-256, 2048-bit key) with Key ID (`kid`) header [VERIFIED `hvt/apps/authentication/jwt_keys.py:36-60`, `tests/test_asymmetric_tokens.py:40-70`].
-* **Key Storage:** RSA private key loaded from `HVT_JWT_PRIVATE_KEY` (PEM string or file path). In development/testing, an in-memory 2048-bit RSA key pair is automatically generated and cached [VERIFIED `hvt/apps/authentication/jwt_keys.py:62-108`]. Production deployments without a configured private key fail system check `hvt.E002` [VERIFIED `hvt/apps/authentication/jwt_keys.py:175-203`].
-* **Public-Key (JWKS) Endpoint:** **SHIPPED.** RFC 7517 compliant JSON Web Key Set published at `GET /.well-known/jwks.json` and `GET /api/v1/auth/.well-known/jwks.json` with CORS (`*`) and `Cache-Control: public, max-age=3600, must-revalidate` [VERIFIED `hvt/apps/authentication/jwks_views.py:9-25`, `tests/test_asymmetric_tokens.py:130-165`].
-* **OIDC Discovery:** Published at `GET /.well-known/openid-configuration` exposing `issuer`, `jwks_uri`, and supported algorithms [VERIFIED `hvt/apps/authentication/jwks_views.py:27-53`].
-* **Offline Verification:** Offline token verification helper provided via `hvt.jwt_verify.verify_hvt_token` for microservices without roundtrips to HVT [VERIFIED `hvt/jwt_verify.py:18-87`].
-* **Legacy Compatibility Fallback:** Tokens signed with legacy `HS256` using `settings.SECRET_KEY` remain accepted and verified seamlessly during upgrades [VERIFIED `hvt/apps/authentication/jwt_backend.py:137-149`].
-* **Lifetimes:**
-  * Access Token: `15 minutes` (`timedelta(minutes=15)`) [VERIFIED `hvt/settings.py:435`].
-  * Refresh Token: `7 days` (`timedelta(days=7)`) [VERIFIED `hvt/settings.py:436`].
-* **Rotation & Blacklisting:**
-  * `ROTATE_REFRESH_TOKENS = True` [VERIFIED `hvt/settings.py:437`]. Every call to `/token/refresh/` invalidates the old refresh token and issues a new one.
-  * `BLACKLIST_AFTER_ROTATION = True` [VERIFIED `hvt/settings.py:438`]. Old refresh tokens are added to `token_blacklist_blacklistedtoken`.
-  * **Stateless Access Token Caveat:** Access tokens are strictly stateless and cannot be revoked before their 15-minute expiration instant. There is no active session table or Redis revocation list checked during access token verification.
-
-#### Decoded Real Login Token (Live Server Capture)
-
-The following header and claims were decoded from a live login token issued during our verified audit session [RAN `scratch/run_cli_and_totp.py`]:
-
-##### Decoded JWT Header [VERIFIED]
-```json
-{
-  "alg": "HS256",
-  "typ": "JWT"
-}
-```
-
-##### Decoded JWT Payload (Claims) [VERIFIED]
-```json
-{
-  "token_type": "access",
-  "exp": 1793892411,
-  "iat": 1793891511,
-  "jti": "ddcc8faa483e417aa1d5c8b4fc4798d8",
-  "user_id": "b5540592-38fd-4d42-9538-c125716f31f4",
-  "org_id": null,
-  "org_slug": "",
-  "project_id": null,
-  "project_slug": "",
-  "role": "member",
-  "email": "to***@example.com",
-  "app_roles": [],
-  "app_permissions": []
-}
-```
-
-#### Issuer (`iss`), Audience (`aud`), & Cross-Project Isolation Analysis
-* **Status:** **BOUND & ISOLATED [VERIFIED `hvt/apps/authentication/tokens.py:20-38, 192-218`].**
-* **Stamping:**
-  * `iss`: Canonical issuer URL from `HVT_JWT_ISSUER` or `FRONTEND_URL` (e.g. `https://api.hvts.app`).
-  * `sub`: Subject set to the string UUID of the user (`str(user.id)`).
-  * `aud`: Bound to `str(project.id)` for project-scoped runtime tokens, or `"hvt-control"` for control plane tokens.
-  * `jti`: Unique UUID preventing replay attacks.
-  * `iat`: Exact integer epoch timestamp of issuance.
-* **Cross-Project Isolation:** When a token is presented alongside a runtime API key (`hvt_test_*` or `hvt_live_*`), `_OrgClaimVerificationMixin` validates that `token["project_id"] == str(api_key.project_id)`. Mismatched tenant tokens are rejected with HTTP 401 `InvalidToken` ("Token was not issued for this project.") [VERIFIED `tests/test_asymmetric_tokens.py:200-240`].
-
----
-
-### 3. Cookies vs. Bearer Tokens, CORS & CSRF Architecture
-
-1. **Dual Transport Support:**
-   * Both `HVTJWTCookieAuthentication` and `HVTJWTAuthentication` are enabled in `REST_FRAMEWORK["DEFAULT_AUTHENTICATION_CLASSES"]` [VERIFIED `hvt/settings.py:346-348`].
-   * Browser SPAs can authenticate via `auth-token` cookies (credentialed requests) or by passing `Authorization: Bearer <token>`.
-2. **CORS (Cross-Origin Resource Sharing):**
-   * Configured via `django-cors-headers` middleware [VERIFIED `hvt/settings.py:143`].
-   * In `DEBUG=True`: `CORS_ALLOW_ALL_ORIGINS = True` [VERIFIED `hvt/settings.py:209`].
-   * In `DEBUG=False`: Origins must be explicitly listed in `CORS_ALLOWED_ORIGINS` [VERIFIED `hvt/settings.py:204-207`].
-   * Allowed Headers: Includes standard headers plus `x-api-key` [VERIFIED `hvt/settings.py:214`].
-   * Runtime Origin Preflight Signal: Connected via `check_request_enabled` to `_allow_localhost_runtime_cors`, dynamically granting CORS for localhost runtime endpoints during development [VERIFIED `hvt/settings.py:215-218`].
-3. **CSRF Enforcement:**
-   * `CsrfViewMiddleware` is enabled in `MIDDLEWARE` [VERIFIED `hvt/settings.py:148`].
-   * DRF's JWT Bearer authentication bypasses CSRF checks because Bearer headers cannot be injected by malicious third-party cross-site forms.
-   * Cookie-based authentication paths are protected by Django's `CSRF_TRUSTED_ORIGINS` setting [VERIFIED `hvt/settings.py:220-223`].
-
----
-
-### 4. WebAuthn Passkeys: Relying Party (`rp_id`) & Origin Derivation
-
-WebAuthn binds biometric credentials to an `rp_id` (domain) and `expected_origin` (full URL) to prevent phishing:
-
-1. **RP ID Resolution (`_resolve_rp_id`) [VERIFIED `hvt/apps/authentication/passkey_views.py:37-64`]:**
-   * Step 1: Checks `settings.WEBAUTHN_RP_ID`.
-   * Step 2: If a `project` is present and has `frontend_url`, parses `urlparse(project.frontend_url).hostname`.
-   * Step 3: Falls back to `request.headers.get("origin")` or `request.headers.get("referer")`.
-   * Step 4: Falls back to `request.get_host()`.
-2. **Expected Origin Resolution (`_resolve_expected_origin`) [VERIFIED `hvt/apps/authentication/passkey_views.py:66-100`]:**
-   * Gathers permitted origins from `settings.FRONTEND_URL`, `settings.CORS_ALLOWED_ORIGINS`, and `project.frontend_url`.
-   * Matches incoming `Origin` header against this set.
-
-#### Can Passkeys Work on a Customer's Own Domain?
-
-* **Single Domain Customer Apps (`app.customer.com`):** **YES.** If the customer configures `frontend_url = "https://app.customer.com"`, HVT dynamically resolves `rp_id = "app.customer.com"` and accepts `expected_origin = "https://app.customer.com"`. Biometric passkeys created by the browser validate successfully [VERIFIED `hvt/apps/authentication/passkey_views.py:37-118`].
-* **Multi-Domain Customer Apps (`app.customer.com` + `admin.customer.com`):** **YES (SHIPPED in Step 5).** `_resolve_expected_origin` and `_resolve_rp_id` dynamically inspect `project.allowed_origins` in addition to `project.frontend_url` [VERIFIED `hvt/apps/authentication/passkey_views.py:43-118`]. When a request originates from an approved domain listed in `allowed_origins`, the matching hostname is used for `rp_id` resolution, and the full origin list is validated during registration and authentication verification [VERIFIED `tests/test_passkey_origins.py:23-238`]. Requests from unapproved origins are strictly rejected with HTTP 400 `passkey_verification_failed`.
-
-5. **Passwordless Magic Links: Token Consumption Atomicity [VERIFIED `hvt/apps/authentication/magic_link_views.py:125-140, 250-275`]:**
-   * Tokens are 32-byte cryptographically random URL-safe strings hashed via SHA-256 before storage in `MagicLinkToken`.
-   * Verification and consumption in `MagicLinkVerifyView` (control plane) and `RuntimeMagicLinkVerifyView` (runtime plane) are executed within `transaction.atomic()` using `MagicLinkToken.objects.select_for_update()`, guaranteeing atomic single-use redemption and preventing concurrent double-spend race conditions.
+* Tokens are 32-byte cryptographically random URL-safe strings hashed via SHA-256 before storage in `MagicLinkToken`.
+* Verification and consumption in `MagicLinkVerifyView` (control plane) and `RuntimeMagicLinkVerifyView` (runtime plane) are executed within `transaction.atomic()` using `MagicLinkToken.objects.select_for_update()`, guaranteeing atomic single-use redemption and preventing concurrent double-spend race conditions.
 
 ---
 
@@ -1040,31 +897,18 @@ WebAuthn binds biometric credentials to an `rp_id` (domain) and `expected_origin
 
 1. **Token Revocation in Distributed Clusters:** We do not know how token rotation behaves across multi-region database clusters where database write replication lag might allow a blacklisted refresh token to be reused within the replication window.
 2. **Authenticator Backup Sync Tracking:** We cannot verify whether iOS iCloud Keychain or Google Password Manager credential syncing properly increments `sign_count`, as different platform authenticators handle passkey sync counters differently.
+3. **Production Key File Ownership:** Whether the auto-generated `jwt_signing_key.pem` (0600) is readable by the systemd service user on the production host depends on which OS user first created it; not verifiable from this workstation [UNKNOWN — needs server-side `ls -l`].
 
 ---
 
 ## WHAT WE DIDN'T ANTICIPATE
 
 1. **Asymmetric Signing & JWKS (RESOLVED in Step 4):** Replaced legacy symmetric HS256 signing with asymmetric RS256 signing, public JWKS endpoint (/.well-known/jwks.json), OIDC discovery (/.well-known/openid-configuration), Key ID stamping, and offline verification helpers [VERIFIED hvt/apps/authentication/jwt_backend.py:23-150].
-2. **Standard OIDC Claims & Cross-Project Isolation (RESOLVED in Step 4):** Tokens now stamp standard iss, ud, sub, jti, and iat claims, and enforce tenant project matching to eliminate cross-project token replay [VERIFIED hvt/apps/authentication/tokens.py:20-38, 192-218].
-3. **Multi-Domain Passkey Origin Blindspot (RESOLVED in Step 5):** Previously, while Project included an llowed_origins field specifically for CORS on multiple customer domains, the WebAuthn passkey origin resolver completely ignored it, creating an unexpected failure for multi-domain applications. Resolved in Step 5 by updating _resolve_rp_id and _resolve_expected_origin to validate WebAuthn credentials against all domains registered in project.allowed_origins and project.frontend_url [VERIFIED hvt/apps/authentication/passkey_views.py:43-118, 	ests/test_passkey_origins.py].
-
-
----
-
-### 5. Session Registry, Device Management & Remote Revocation (COMPLETED - Step 7)
-
-* **Session Model:** `UserSession` (`auth_user_sessions`) records user, project, client IP, raw user agent, parsed human-friendly device name (e.g. `Chrome on macOS`, `Mobile App (Android)`), creation timestamp, and throttled `last_active_at` [VERIFIED `hvt/apps/authentication/models.py:387-424`].
-* **Dual-Layer Invalidation:**
-  1. **Hot Path (Cache):** Explicitly checks `session:revoked:<sid>` (fast reject) and `session:active:<sid>` (fast accept) in Redis/cache with 7-day TTL matching refresh token lifespan.
-  2. **Cold Fallback (PostgreSQL):** On Redis cache miss or restart, validates `UserSession.objects.filter(id=sid, revoked_at__isnull=True)` and warms active cache back up.
-* **Token Claims Stamping:**
-  * Access & refresh tokens carry `"sid": "<session-uuid>"` [VERIFIED `hvt/apps/authentication/tokens.py:39-44`].
-  * SimpleJWT refreshSerializer revalidates the session before issuing fresh tokens and restamps the same `sid` [VERIFIED `hvt/apps/authentication/tokens.py:132-140`].
-* **Endpoints:**
-  * `GET /api/v1/auth/sessions/` / `GET /api/v1/auth/runtime/sessions/`: List connected devices with `is_current` computation comparing request token's `sid` with record ID [VERIFIED `hvt/apps/authentication/session_views.py:21-61`].
-  * `DELETE /api/v1/auth/sessions/<uuid:pk>/` / `DELETE /api/v1/auth/runtime/sessions/<uuid:pk>/`: Instantly revokes a targeted session across cache and database, emitting `AuditLog.EventType.SESSION_REVOKED`.
-  * `POST /api/v1/auth/sessions/revoke-all/` / `POST /api/v1/auth/runtime/sessions/revoke-all/`: Global remote logout revoking all sessions except the requesting `current_sid`, emitting `AuditLog.EventType.SESSION_REVOKED_ALL`.
+2. **Standard OIDC Claims & Cross-Project Isolation (RESOLVED in Step 4):** Tokens now stamp standard iss, aud, sub, jti, and iat claims, and enforce tenant project matching to eliminate cross-project token replay [VERIFIED hvt/apps/authentication/tokens.py:20-38, 192-218].
+3. **Multi-Domain Passkey Origin Blindspot (RESOLVED in Step 5):** Previously, while Project included an allowed_origins field specifically for CORS on multiple customer domains, the WebAuthn passkey origin resolver completely ignored it, creating an unexpected failure for multi-domain applications. Resolved in Step 5 by updating _resolve_rp_id and _resolve_expected_origin to validate WebAuthn credentials against all domains registered in project.allowed_origins and project.frontend_url [VERIFIED hvt/apps/authentication/passkey_views.py:37-133, tests/test_passkey_origins.py].
+4. **Per-Process Cache Silently Broke Passkeys in Production (RESOLVED Nov 14):** LocMemCache × 3 Gunicorn workers made passkey ceremonies fail intermittently with "challenge expired or not found" even within seconds of issue. Nothing in single-process dev/testing could reproduce it. Challenges now live in the database (section 7) [VERIFIED hvt/settings.py:323-344, deploy/gunicorn.service:12, hvt/apps/authentication/models.py:360-401].
+5. **AuditLog.log Crashed on UUID event_data (RESOLVED Nov 14):** Django `JSONField` without an explicit `encoder` serializes with plain `json.dumps`, which raises `TypeError` on UUID/datetime/Decimal. Control-plane passkey registration verify passed `{"credential_id": cred.id}` (a raw UUID), so every successful registration crashed AFTER the credential was created and returned 400. `AuditLog.log` now normalizes with `json.loads(json.dumps(event_data or {}, default=str))` [VERIFIED hvt/apps/authentication/models.py:255-259, RAN manage.py test tests.test_passkey_challenges -> OK].
+6. **Document Corruption in This Chapter (REPAIRED Nov 14):** A previous edit duplicated the entire chapter inside itself with mangled escape sequences (backslash-escaped paths, bell characters). The duplicate block was removed and unique content (Session Registry section) preserved [VERIFIED file diff].
 
 ---
 
@@ -1072,8 +916,8 @@ WebAuthn binds biometric credentials to an `rp_id` (domain) and `expected_origin
 
 # 04. Security Audit & Vulnerability Assessment
 
-**Commit Audited:** `1c05dcff9e9b9f723adfbce6ed02ed74d6358bb0`  
-**Date Audited:** `2026-11-05`  
+**Commit Audited:** `2331f4e6ac2a285041b9ceafef0ca1e2c18af68d` + uncommitted working-tree fixes  
+**Date Audited:** `2026-11-14` (prior pass: 2026-11-05)  
 **Auditor:** Automated Ground-Truth Technical Suite
 
 ---
@@ -1175,7 +1019,7 @@ HVT's webhook delivery engine now includes comprehensive multi-layer SSRF defens
 ### 11. Asymmetric Token Cryptography & Cross-Project Isolation [VERIFIED `hvt/apps/authentication/jwt_backend.py:23-150`, `hvt/apps/authentication/tokens.py:192-218`]
 * **Asymmetric RS256 Signing:** Backend uses 2048-bit RSA keys with Key ID (`kid`) headers. Client applications and microservices verify token authenticity using the public JWKS endpoint (`GET /.well-known/jwks.json`) without sharing master backend secrets.
 * **Cross-Project Isolation:** In multi-tenant environments, tokens issued for Project A are rejected when presented against endpoints belonging to Project B.
-* **Production Key Check:** System check `hvt.E002` prevents production startup without a valid `HVT_JWT_PRIVATE_KEY` PEM.
+* **Production Key Check (UPDATED Nov 14):** System check `hvt.E002` still guards production startup, but `get_jwt_private_key_pem` now auto-generates a persistent 0600 RSA key at `BASE_DIR/jwt_signing_key.pem` (atomic `mkstemp` + `os.link`) when `HVT_JWT_PRIVATE_KEY` is unset, so the check passes without manual key provisioning. A mistyped non-empty key raises `ImproperlyConfigured` rather than silently forking signing keys [VERIFIED `hvt/apps/authentication/jwt_keys.py:71-142, 244-259`].
 
 
 ### 12. Verified Social Account Linking [VERIFIED `hvt/apps/authentication/adapters.py:is_social_email_verified`]
@@ -1194,6 +1038,19 @@ HVT's webhook delivery engine now includes comprehensive multi-layer SSRF defens
 ### 15. User Enumeration Defense [VERIFIED `hvt/api/v1/serializers/users.py`]
 * Registration endpoints return identical response codes and timing regardless of account presence. For existing emails, an "account already exists" notification email is dispatched rather than returning a validation error.
 * Login failure responses return uniform generic credentials messages (`"Unable to log in with provided credentials."`) across missing users, bad passwords, wrong organizations, and unverified emails.
+
+### 16. WebAuthn Challenge Hardening (NEW Nov 14) [VERIFIED `hvt/apps/authentication/passkey_views.py:145-184`, `hvt/apps/authentication/models.py:360-401`]
+* Challenges moved from per-process cache to the `auth_webauthn_challenges` table (migration 0018), eliminating the multi-worker cache-miss failure that produced "challenge expired or not found" in production.
+* **Purpose scoping:** a registration challenge cannot be redeemed for authentication and vice versa (4 distinct purposes, control vs runtime).
+* **Principal scoping:** `_lookup_challenge` rejects challenges belonging to another user; runtime lookups additionally reject another project's challenge [RAN `manage.py test tests.test_passkey_challenges` -> 11 tests OK, incl. cross-user and cross-project rejection].
+* **Single-use + TTL:** rows are deleted on successful verification; 300-second expiry with indexed `expires_at`; expired rows pruned on issue.
+* **Malformed key rejection:** non-UUID `challenge_key` values are caught (`ValidationError`/`ValueError`) and treated as missing, never raising 500.
+
+### 17. AuditLog JSON Serialization Hardening (NEW Nov 14) [VERIFIED `hvt/apps/authentication/models.py:255-259`]
+* `AuditLog.log` normalizes `event_data` with `json.loads(json.dumps(event_data or {}, default=str))` before save. Previously a raw UUID in `event_data` (control-plane passkey registration) raised `TypeError` inside Django's JSONField adapter, turning successful credential creation into a 400 and losing the audit entry. Security-relevant events can no longer be dropped by serialization failures on UUID/datetime/Decimal values.
+
+### 18. Frontend Refresh-Token Storage Contradiction (NEW Nov 14) [VERIFIED `hvt-fr/src/lib/hvt.js:113, 148-149`]
+* The dashboard SPA persists the refresh token in `localStorage` (and reads it back on boot), despite the backend also issuing it as an HttpOnly cookie. An XSS in the dashboard origin could exfiltrate the long-lived refresh token. Recommendation: rely on the HttpOnly `refresh-token` cookie path exclusively and drop localStorage persistence [INFERRED risk; code path verified].
 
 ## WHAT WE DON'T KNOW (could not verify, and why)
 
@@ -1231,6 +1088,12 @@ The complete absence of TOTP recovery codes means any lost phone or deleted auth
 ### 8. Social Account Linking Security (RESOLVED in Step 2)
 * **Verified Email Enforcement:** `CustomSocialAccountAdapter.is_social_email_verified()` verifies that identity providers (Google, GitHub, Discord, Apple, Microsoft, GitLab) explicitly mark the subject email as verified before attaching it to an existing account, completely eliminating unverified email takeover vectors [VERIFIED `hvt/apps/authentication/adapters.py:260-320`, `tests/test_social_login_verification.py`].
 
+### 9. Per-Process Cache Made Passkey Challenges Unreliable (RESOLVED Nov 14)
+The default `LocMemCache` (no `USE_REDIS_CACHE`) combined with Gunicorn `--workers 3` meant WebAuthn challenges issued by one worker were invisible to the worker handling verify. This presented to users as a security error ("challenge expired or not found") when it was actually an availability bug. DB-backed challenges resolve it; the same cache topology still weakens rate limiting and session-cache hot paths in production until Redis is enabled [VERIFIED `hvt/settings.py:323-344`, `deploy/gunicorn.service:12`, `entrypoint.sh:30`].
+
+### 10. Deploy Workflow Env Guard Matches Empty Values (OPEN Nov 14)
+`.github/workflows/deploy.yml:47` uses `grep -q "HVT_JWT_PRIVATE_KEY=" .env`, which succeeds even when the value is empty (`HVT_JWT_PRIVATE_KEY=`). The same pattern exists in `deploy/deploy.sh`. Recommended fix: `grep -Eq '^HVT_JWT_PRIVATE_KEY=.+'` in both files. CI was NOT modified in this pass pending owner approval [VERIFIED `.github/workflows/deploy.yml:47`, `deploy/deploy.sh`].
+
 
 ---
 
@@ -1238,8 +1101,8 @@ The complete absence of TOTP recovery codes means any lost phone or deleted auth
 
 # 05. Live Behavioral Session & Runtime Verification
 
-**Commit Audited:** `1c05dcff9e9b9f723adfbce6ed02ed74d6358bb0`  
-**Date Audited:** `2026-11-05`  
+**Commit Audited:** `2331f4e6ac2a285041b9ceafef0ca1e2c18af68d` + uncommitted working-tree fixes (backend), `hvt-fr` `5bcfb09` + working-tree fixes (frontend)  
+**Date Audited:** `2026-11-14` (prior passes: 2026-11-05, 2026-11-09)  
 **Auditor:** Automated Ground-Truth Technical Suite
 
 ---
@@ -1495,6 +1358,35 @@ To eliminate the generic, homogenized "AI average" aesthetic:
 * \hvt-fr/src/pages/api-keys/ApiKeysPage.jsx\ [VERIFIED file:360-415, 520-670]: Clean zinc key types, white checkbox checks, and neutral privilege warnings.
 * Production build [RAN pm run build\ in \hvt-fr\ -> 0 errors, built in 31.51s].
 
+---
+
+### 7. Production Bug-Fix Pass & Live Browser Verification (November 14, 2026)
+
+Seven user-reported production issues were fixed and verified live against a seeded dev project (150 permissions, 120 roles) on `http://localhost:5174` (Vite) + `http://127.0.0.1:8001` (Django, migration 0018 applied).
+
+#### A. Fixes shipped (frontend `hvt-fr` working tree)
+
+1. **Login-page Google/GitHub OAuth silent no-op (FIXED):** `Login.jsx` never fetched the social provider list, so `startSocialSignIn(provider)` built a null URL and returned false silently; Signup worked because it passed providers. Login now runs the same `['control-plane-social-providers']` query, passes `providers` to `startSocialSignIn`, disables buttons while loading, and toasts "… sign-in is not available yet." when a provider is unconfigured [VERIFIED `hvt-fr/src/pages/auth/Login.jsx`, RAN browser click with empty local providers -> toast rendered, no silent failure].
+2. **Settings sidebar triple-highlight (FIXED):** Social Providers / Runtime Auth & Security / Roles & App Access shared one URL and `NavLink` ignores query strings, so all three lit up. Items now deep-link to `?tab=projects&section=<id>` with manual `useLocation` matching; exactly one item carries `aria-current="page"`; target sections have ids (`settings-section-social-providers`, `-runtime-auth`, `-app-access`) and smooth-scroll into view with `scroll-mt-24` [VERIFIED `hvt-fr/src/components/layout/ProjectSidebar.jsx`, `hvt-fr/src/pages/settings/SettingsPage.jsx`, RAN browser -> single active item per section, scroll landed on target].
+3. **Unreadable "Signup open" badge (FIXED):** conflicting classes (`text-zinc-950/10 text-zinc-200`) made text near-transparent on white. Now `border-violet-500/30 bg-violet-500/10 text-violet-300` [VERIFIED `hvt-fr/src/pages/settings/SettingsPage.jsx`, RAN browser screenshot -> readable violet badge].
+4. **Roles & App Access page extremely long (FIXED):** lists now paginate fully (page 1 + page 2 fetched; previously truncated at 100), render 6-row previews with search inputs ("Search 150 permissions...", "Search 120 roles..."), "Show all N" / "Show less" toggles, compact rows, collapsible per-role permission badges, and a filtered role-dialog picker [VERIFIED `hvt-fr/src/components/dashboard/ProjectAccessManager.jsx`, `hvt-fr/src/api/organizations.js`, RAN browser -> 150/120 reachable, search "perm.14" shows all 10 matches, show-all expands 120 roles, show-less returns to 6; backend log shows page=2 fetches].
+5. **API Keys button wording (FIXED):** "Issue new runtime API key" → "Create new API key" (header + empty state) [VERIFIED `hvt-fr/src/pages/api-keys/ApiKeysPage.jsx`, RAN browser -> both buttons read "Create new API key"].
+6. **Passkey "challenge expired or not found" (FIXED, backend):** DB-backed `WebAuthnChallenge` replaces per-process cache (see chapters 01/03/04). Live: options 200 with `challenge_key` + persisted row; verify with dummy credential fails at WebAuthn attestation parsing, not challenge lookup [RAN browser fetch + DB inspection].
+7. **Footer advertised nonexistent Go/Python SDKs (FIXED):** removed from `Footer.jsx`; also cleaned the same false claim from the landing quickstart (tabs now TYPESCRIPT + CURL only, copy updated) and rewrote the feature-page Python/Go examples to honest JWKS verification with real libraries (PyJWT `PyJWKClient`, `golang-jwt` + `keyfunc`) instead of fictional `hvt` SDK imports [VERIFIED `hvt-fr/src/components/layout/Footer.jsx`, `hvt-fr/src/pages/landing/Landing.jsx`, `hvt-fr/src/pages/features/FeatureEnginePage.jsx`, RAN browser -> footer has no Go/Python, quickstart tabs correct].
+
+#### B. Landing hero replacement (verified)
+
+* Animated raymarched ASCII padlock (`asciiLockRenderer.js` 44×34 grid, `AsciiLock.jsx` 30fps rAF) beside hero copy; static architecture terminal removed; Live Claims Evaluator moved to its own `#architecture` section; SEO title uses `|` not em dash [VERIFIED `hvt-fr/src/components/landing/`, `hvt-fr/src/pages/landing/Landing.jsx`].
+* Reduced-motion: static frame at t=1.6 with a Play control [RAN headless Chrome `--reduced` screenshot -> padlock + play button rendered].
+* Pause control toggles label and freezes frames; animation auto-pauses when the tab is hidden (`visibilitychange`) and when off-screen (IntersectionObserver) [RAN browser -> label toggles, frames frozen while paused, rAF stopped while hidden].
+* Mobile 390px hero renders without clipping [RAN headless screenshot].
+
+#### C. Verification evidence
+
+* Backend: `manage.py test tests` -> Ran 186 tests, OK (30.1s); `tests.test_passkey_challenges` + `tests.test_passkey_origins` -> 27 OK; `tests.test_asymmetric_tokens` -> 25 OK [RAN Nov 14].
+* Frontend: `npx eslint` clean on all changed files; `npm run build` -> built in ~23s (pre-existing chunk-size warning only) [RAN Nov 14].
+* Note: section 6 above contains escape-sequence corruption from a prior edit (backslash-mangled class names); content preserved as historical record [VERIFIED file inspection].
+
 
 ---
 
@@ -1502,8 +1394,8 @@ To eliminate the generic, homogenized "AI average" aesthetic:
 
 # 06. Testing, Operations & Code Quality Audit
 
-**Commit Audited:** `1c05dcff9e9b9f723adfbce6ed02ed74d6358bb0`  
-**Date Audited:** `2026-11-05`  
+**Commit Audited:** `2331f4e6ac2a285041b9ceafef0ca1e2c18af68d` + uncommitted working-tree fixes  
+**Date Audited:** `2026-11-14` (prior pass: 2026-11-05)  
 **Auditor:** Automated Ground-Truth Technical Suite
 
 ---
@@ -1526,13 +1418,18 @@ To eliminate the generic, homogenized "AI average" aesthetic:
 | **Backend: Authentication** (`hvt.apps.authentication`) | Django `DiscoverRunner` | 119 | 119 Pass / 0 Fail | Part of full suite | [RAN `manage.py test hvt.apps.authentication` -> OK] |
 | **Backend: Organizations** (`hvt.apps.organizations`) | Django `DiscoverRunner` | 151 | 151 Pass / 0 Fail | Part of full suite | [RAN `manage.py test hvt.apps.organizations` -> OK] |
 | **Backend: Users** (`hvt.apps.users`) | Django `DiscoverRunner` | 34 | 34 Pass / 0 Fail | Part of full suite | [RAN `manage.py test hvt.apps.users` -> OK] |
-| **Backend: Integration Tests** (`tests/`) | Django `DiscoverRunner` | 177 | 177 Pass / 0 Fail | 21.7s | [RAN `manage.py test tests` -> 177 pass] |
+| **Backend: Integration Tests** (`tests/`) | Django `DiscoverRunner` | 186 | 186 Pass / 0 Fail | 30.1s | [RAN `.venv/Scripts/python.exe manage.py test tests` -> Ran 186 tests, OK, Nov 14] |
 | **CLI Suite** (`cli/tests/`) | Node.js Test Runner (`node --test`) | 17 | 17 Pass / 0 Fail | 2.4s | [RAN `npm test` in `cli/` -> 17 pass] |
 | **Frontend / SDK** (`sdk/`) | N/A | 0 | Stub package only | N/A | [VERIFIED `sdk/` contains only stub] |
 | **TOTAL** | | **517** | **517 Pass / 0 Fail** | **~151s (Backend) + 2.4s (CLI)** | [RAN `manage.py test` (500 tests) + `npm test` (17 tests)] |
 
 ### 2. SQLite vs PostgreSQL Test Execution Reality
 *   **Local Execution:** 100% of local test executions default to an in-memory SQLite database (`:memory:`) or local file `db.sqlite3` [VERIFIED `hvt/settings.py:192`].
+*   **Runner note (Nov 14):** `pytest` is NOT installed in `.venv`; the supported invocation is `.venv/Scripts/python.exe manage.py test tests.<module>` [RAN `python -m pytest` -> No module named pytest].
+*   **New coverage (Nov 14):**
+    *   `tests/test_passkey_challenges.py` — 11 tests: DB-backed challenge issue/lookup, multi-worker simulation via `cache.clear()` between options and verify, old-SDK latest-challenge fallback, expiry rejection, single-use deletion, cross-user and cross-project rejection, malformed-key rejection, expired-row pruning [RAN `manage.py test tests.test_passkey_challenges tests.test_passkey_origins` -> Ran 27 tests, OK].
+    *   `tests/test_asymmetric_tokens.py` — extended to 25 tests covering the persistent production JWT key fallback (atomic create, shared key across "workers", mistyped-key rejection) [RAN `manage.py test tests.test_asymmetric_tokens` -> OK].
+    *   Frontend: `npx eslint` clean on all 9 changed files; `npm run build` succeeds (pre-existing >500 kB chunk warning only) [RAN Nov 14].
 *   **CI Execution in GitHub Actions (RESOLVED):** The workflow `.github/workflows/ci.yml` defines a `postgres:16` container service and runs `python manage.py makemigrations --check` and `python manage.py collectstatic --noinput`. Previously, line 80 executed `python manage.py test` without arguments, discovering 0 tests. The workflow has been updated to explicitly target all app test suites: `python manage.py test hvt.apps.authentication hvt.apps.organizations hvt.apps.users tests`, ensuring all backend tests run against PostgreSQL in CI [VERIFIED `.github/workflows/ci.yml:79-84`].
 
 ### 3. Slow Test Execution Breakdown
@@ -1591,6 +1488,12 @@ Running the actual test suite requires 44 minutes on standard developer hardware
 
 ### 3. Synchronous Webhook Delivery Bottleneck (RESOLVED in Step 6)
 Webhooks were previously dispatched synchronously inside the HTTP request cycle using `requests.post(timeout=10)`. In Step 6, this was resolved by deploying a zero-dependency Transactional Outbox engine (`OutboxTask`), asynchronous webhook dispatch with HMAC signatures and exponential backoff, pluggable Bring-Your-Own Email (`ProjectEmailConfig`), and the `python manage.py run_worker` daemon [VERIFIED `hvt/apps/organizations/tasks.py:30-244`, `hvt/apps/organizations/management/commands/run_worker.py:23-103`].
+
+### 4. Multi-Worker Behavior Was Untestable in Single-Process Dev (RESOLVED Nov 14)
+The passkey challenge bug (LocMemCache × 3 Gunicorn workers) could never reproduce under `runserver` or the test runner because both are single-process. The new challenge tests simulate the failure by clearing the cache between options and verify; with DB-backed challenges they pass regardless [VERIFIED `tests/test_passkey_challenges.py`].
+
+### 5. Browser-Level UI Verification Added to the Loop (NEW Nov 14)
+Dashboard fixes were verified in a real browser against a seeded project (150 permissions / 120 roles): pagination fetches page 1 + page 2 for both lists, sidebar deep-links highlight exactly one item, section scroll targets land correctly, search/show-more/show-less behave, and the passkey options/verify endpoints were exercised live (options 200 + DB row; verify reaches WebAuthn validation, not challenge lookup) [RAN in-app browser + dev server request log, Nov 14].
 
 
 ---
@@ -1676,8 +1579,8 @@ Documentation and design proposals previously referred to asynchronous backgroun
 
 # 08. Unknowns, Surprises & Document Contradictions
 
-**Commit Audited:** `1c05dcff9e9b9f723adfbce6ed02ed74d6358bb0`  
-**Date Audited:** `2026-11-05`  
+**Commit Audited:** `2331f4e6ac2a285041b9ceafef0ca1e2c18af68d` + uncommitted working-tree fixes  
+**Date Audited:** `2026-11-14` (prior pass: 2026-11-05)  
 **Auditor:** Automated Ground-Truth Technical Suite
 
 ---
@@ -1760,6 +1663,29 @@ In `hvt/apps/authentication/views.py:80-120`, user registration commits the `Use
 
 ### 4. Symmetric Token Architecture
 HVT signs all JWTs using symmetric `HS256` derived from Django's master `SECRET_KEY`. There is no asymmetric `RS256` key pair, no public JWKS endpoint (`/.well-known/jwks.json`), and no `iss` or `aud` claims. As a result, customer backend microservices cannot verify end-user tokens locally without possessing the master server secret key.
+*(Status Nov 14: RESOLVED — RS256 + JWKS + iss/aud shipped in Step 4; see chapter 03.)*
+
+---
+
+## NOVEMBER 14 UPDATE — new surprises found while fixing production issues
+
+### 5. Django JSONField's Default Encoder Rejects UUIDs (RESOLVED)
+`JSONField(encoder=None)` serializes via plain `json.dumps`, which raises `TypeError: Object of type UUID is not JSON serializable`. `AuditLog.log` received `{"credential_id": cred.id}` from control-plane passkey registration, so every successful registration crashed after the credential row was committed and returned 400 to the user — a zombie credential plus a missing audit entry. Fixed centrally with `json.loads(json.dumps(event_data or {}, default=str))` [VERIFIED `hvt/apps/authentication/models.py:255-259`, RAN `manage.py test tests.test_passkey_challenges` -> OK].
+
+### 6. API Key Prefixes Must Be Exactly 8 Characters
+`parse_api_key_components` slices `raw_key[:8]` as the prefix [VERIFIED `hvt/apps/authentication/backends.py:19-51`]. Test keys minted with shorter prefixes (e.g. 6 chars) silently fail authentication with 401 because the stored prefix never matches the parsed slice. Nothing validates prefix length at creation time in the test fixtures; this cost a debugging cycle [RAN tests with 6-char prefixes -> 401; with 8-char prefixes -> OK].
+
+### 7. LocMemCache × Gunicorn Workers Silently Broke Passkeys (RESOLVED)
+Production runs 3 workers with per-process LocMemCache (no `USE_REDIS_CACHE`), so WebAuthn challenges issued by worker A were invisible to worker B. Users saw "Passkey registration challenge expired or not found" seconds after starting a ceremony. Single-process dev and tests could never reproduce it. Challenges now live in `auth_webauthn_challenges` (migration 0018) [VERIFIED `hvt/settings.py:323-344`, `deploy/gunicorn.service:12`, `hvt/apps/authentication/models.py:360-401`].
+
+### 8. Deploy Env Guards Match Empty Values (OPEN)
+`grep -q "HVT_JWT_PRIVATE_KEY=" .env` in `.github/workflows/deploy.yml:47` and `deploy/deploy.sh:12` succeeds when the key exists but is empty, skipping generation. Recommended: `grep -Eq '^HVT_JWT_PRIVATE_KEY=.+'`. Same for `HVT_ENCRYPTION_KEYS` (deploy.yml:52, deploy.sh:17). CI not modified pending owner approval [VERIFIED both files].
+
+### 9. Marketing Copy Advertised Nonexistent Python/Go SDKs (RESOLVED)
+The landing footer, the landing quickstart tabs, and the In-Memory Engine feature page all referenced Python and Go SDKs (`from hvt import HVTClient`, `github.com/hvt-dev/hvt-go`) that do not exist — only `@hvt/sdk` (TypeScript) is published. Footer links removed; quickstart reduced to TypeScript + cURL; feature-page examples rewritten to honest JWKS verification with real libraries (PyJWT `PyJWKClient`, `golang-jwt` + `keyfunc`) [VERIFIED `hvt-fr/src/components/layout/Footer.jsx`, `hvt-fr/src/pages/landing/Landing.jsx`, `hvt-fr/src/pages/features/FeatureEnginePage.jsx`, RAN `npm run build` -> OK].
+
+### 10. Audit Chapter 03 Was Corrupted by a Prior Edit (REPAIRED)
+The entire chapter had been duplicated inside itself with mangled escapes and bell characters. Repaired by removing the duplicate block and preserving unique content [VERIFIED file diff, Nov 14].
 
 
 ---

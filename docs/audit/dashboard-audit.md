@@ -6,6 +6,7 @@
 > - **Local Servers:** Backend running on `http://localhost:8000`, Frontend running on `http://localhost:5173`.
 > - **Scale Test Dataset:** Dedicated throwaway organization (`scale-test-org`) and project (`scale-test-project`) seeded with **200 fine-grained permissions**, **40 project roles**, and **501 users** via local Django script `[OBSERVED command]`.
 > - **Evidence Rule Applied:** Every claim is explicitly tagged with `[FROM CODE file:line]`, `[OBSERVED screen or command]`, or `[GUESS]`. All tokens, secrets, and emails are strictly redacted.
+> - **Status (November 14, 2026):** Finding 1 (permissions/roles truncation and page height) and several login/settings/API-key/footer defects have since been remediated and re-verified in a live browser — see section 13. Section 7.1 contains a corrected token-storage claim (refresh tokens ARE mirrored in `localStorage`), detailed in `docs/audit/04-security.md` item 18.
 
 ---
 
@@ -395,3 +396,29 @@ Below is the exhaustive catalog of backend features operating without a frontend
 - **Screenshots Archive:** 28 high-resolution screenshots saved to `docs/audit/screens/`.
 - **Audit Synchronization:** Bundler executed to refresh consolidated audit archives:
   `python docs/audit/bundle.py` -> `docs/audit/HVT_FULL_AUDIT_REPORT.md` and `docs/audit/HVT_AUDIT_DOCS.zip`.
+
+---
+
+## 13. November 14, 2026 Remediation Pass — Dashboard Fixes (Live-Verified)
+
+A production bug-fix pass ran against a seeded backend (`127.0.0.1:8001`, SQLite with 150 permissions / 120 roles / 113 users) and the Vite dashboard (`localhost:5174`), verified in a real browser with DOM assertions and headless screenshots.
+
+### Superseded / corrected claims from this dashboard audit
+- **Top-10 Finding 1 (permissions/roles truncation + 15,545px page) — RESOLVED.** `ProjectAccessManager.jsx` now fetches every page through the API client (`src/api/organizations.js` walks the DRF pagination chain to the last page — a naive `while (next)` loop dead-locked on the infinite API router). Page height is tamed with search inputs, six-row previews and show-all/show-less for app roles, runtime auth providers and permission badges; every record stays reachable. [VERIFIED hvt-fr/src/components/dashboard/ProjectAccessManager.jsx, hvt-fr/src/api/organizations.js] [RAN browser: search filters, show-all renders all 120 roles, page=2 requests visible in the Django request log]
+- **Section 7.1 "Refresh tokens stored exclusively in HttpOnly cookie" — CORRECTED.** `hvt-fr/src/lib/hvt.js:113` and lines 148-149 also mirror the refresh token in `localStorage`. Open security finding; see `docs/audit/04-security.md` item 18. [VERIFIED hvt-fr/src/lib/hvt.js:113,148-149]
+
+### Fixes shipped in the pass (all browser-verified)
+| Screen | Fix | Evidence |
+| :--- | :--- | :--- |
+| `/login` | Google/GitHub buttons were dead on the login page (provider list never fetched; Signup worked). Login now fetches control-plane providers like Signup and raises a toast instead of failing silently when a provider is unconfigured. | [RAN browser click -> toast "Google sign-in is not available yet."] [VERIFIED hvt-fr/src/pages/auth/Login.jsx] |
+| `/dashboard/settings` sidebar | Deep links no longer multi-highlight: sections are addressed via `?section=...` with a manual active check, exactly one `aria-current="page"`, smooth-scroll fallback for browsers without `scrollIntoView` smooth. | [VERIFIED ProjectSidebar.jsx, SettingsPage.jsx] [RAN browser: clicked Social Providers -> 1 active item, target section scrolled into view] |
+| Settings project card | Illegible white "Signup open" badge replaced with a violet outline badge (`border-violet-500/30 bg-violet-500/10 text-violet-300`). | [VERIFIED SettingsPage.jsx] [RAN headless screenshot at 1440x900] |
+| Roles & App Access | Search + collapsed previews (see Finding 1 above). | [RAN browser: 150 perms / 120 roles all reachable, page short] |
+| `/dashboard/api-keys` | Button renamed "Create new API key"; duplicate per-type labels removed. | [VERIFIED ApiKeysPage.jsx] |
+| Passkey registration | "Challenge expired or not found" root-caused to `LocMemCache` challenges × 3 Gunicorn workers; fixed backend-side with DB-backed `WebAuthnChallenge` (migration `0018`, UUID challenge key, 300s TTL, single-use, purpose/user/project scoping, latest-challenge fallback for old clients). No frontend change needed. | [VERIFIED hvt/apps/authentication/passkey_views.py:145-184] [RAN live: register/options -> HTTP 200 + challenge row persisted] |
+| Footer, landing, feature pages | Non-existent Python and Go SDK claims removed; FastAPI/Go examples rewritten as real JWKS verification code (PyJWT `PyJWKClient` / `golang-jwt` + `keyfunc`). Footer ships TypeScript SDK + HTTP APIs only. | [VERIFIED Footer.jsx, Landing.jsx, FeatureEnginePage.jsx] [RAN browser DOM check: no `/sdk/python` or `/sdk/go` links, quickstart tabs = TypeScript + cURL] |
+
+### Quality gates after the pass
+- Backend: 186/186 tests OK in 30.1s (Django `manage.py test tests`, incl. `test_passkey_challenges.py` 11 + `test_asymmetric_tokens.py` 25). [RAN `.venv/Scripts/python.exe manage.py test ...`]
+- Frontend: ESLint clean; production Vite build OK (~23s). [RAN `npm run build`]
+- Landing hero: animated ASCII padlock beside the headline with pause control, `prefers-reduced-motion` static frame, IntersectionObserver/`visibilitychange` auto-pause; verified at 1440/1024/768/390. [RAN headless captures + DOM assertions]

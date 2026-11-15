@@ -1,8 +1,8 @@
 # 01: Architecture, Multi-Tenancy & Data Model Audit
 
-**Commit Audited:** `1c05dcff9e9b9f723adfbce6ed02ed74d6358bb0` [VERIFIED git rev-parse HEAD]  
+**Commit Audited:** `2331f4e6ac2a285041b9ceafef0ca1e2c18af68d` + uncommitted working-tree fixes [VERIFIED git rev-parse HEAD, git status]  
 **Branch:** `release/v0.2.0-prep` [VERIFIED git status]  
-**Date Audited:** November 5, 2026 [VERIFIED git log -1]  
+**Date Audited:** November 14, 2026 (prior pass: November 5, 2026)  
 
 ---
 
@@ -154,6 +154,10 @@ HVT declares 20 models across its three internal domain applications.
 ##### 21. `PersonalAccessToken` (`db_table = "auth_personal_access_tokens"`) [VERIFIED `hvt/apps/authentication/models.py:433-540`, `hvt/apps/authentication/migrations/0017_personalaccesstoken.py:1-45`]
 * **Fields:** `id` (UUID PK), `user` (`ForeignKey("users.User", on_delete=CASCADE, related_name="personal_access_tokens")`), `project` (`ForeignKey("organizations.Project", on_delete=CASCADE, null=True, blank=True, related_name="personal_access_tokens")`), `name` (CharField 120), `environment` (CharField 10, choices: `test`, `live`), `prefix` (CharField 32, indexed), `hashed_token` (CharField 64, indexed), `scopes` (JSONField default=list), `created_at` (DateTimeField auto_now_add=True), `expires_at` (DateTimeField null=True, indexed), `last_used_at` (DateTimeField null=True), `revoked_at` (DateTimeField null=True, indexed), `revoked_reason` (CharField 64).
 * **Mechanics:** Raw token string formatted as `hvt_pat_<env>_<64-hex>`. Plaintext secret is shown once upon creation and hashed via SHA-256 before storage. Authenticated via `PersonalAccessTokenAuthentication` with Bearer, Token, or X-PAT headers. Duck-types JWT claims dictionary via `.get()` and `__getitem__` for runtime permission checking [VERIFIED `tests/test_personal_access_tokens.py:1-285`].
+
+##### 22. `WebAuthnChallenge` (`db_table = "auth_webauthn_challenges"`) (NEW Nov 14) [VERIFIED `hvt/apps/authentication/models.py:360-401`, `hvt/apps/authentication/migrations/0018_webauthnchallenge.py`]
+* **Fields:** `id` (UUID PK, doubles as the `challenge_key` returned to clients), `user` (`ForeignKey("users.User", on_delete=CASCADE, null=True, blank=True, related_name="webauthn_challenges")`), `project` (`ForeignKey("organizations.Project", on_delete=CASCADE, null=True, blank=True, related_name="webauthn_challenges")`), `purpose` (CharField 32, choices: `control_registration`, `control_authentication`, `runtime_registration`, `runtime_authentication`), `challenge` (CharField 128, Base64URL bytes), `expires_at` (DateTimeField, indexed), `created_at` (auto_now_add). Ordering `-created_at`.
+* **Mechanics:** Single-use WebAuthn ceremony challenges persisted in the database instead of the per-process cache, so a challenge issued by one Gunicorn worker can be verified by another. TTL 300s; expired rows pruned on issue; row deleted on successful verification; purpose/user/project-scoped lookup [VERIFIED `hvt/apps/authentication/passkey_views.py:145-184`].
 ---
 
 ### 3. Multi-Tenancy Isolation & Queryset Scoping Analysis
@@ -181,7 +185,7 @@ Multi-tenancy isolation in HVT is enforced through a dual identity partition in 
 The database schema has 49 custom local migrations applied in sequence [VERIFIED `manage.py showmigrations`]:
 * **`hvt.apps.users` (6 migrations):** Initial user model (`0001`), remove legacy email verified field (`0002`), add `is_test` (`0003`), add `role` (`0004`), add `project` foreign key (`0005`), enforce composite unique constraint `uniq_user_email_per_project` and conditional `uniq_user_email_when_project_null` (`0006`).
 * **`hvt.apps.organizations` (28 migrations):** Initial orgs (`0001`), API keys (`0002`), org owner (`0003`), key scopes (`0004`), environments (`0005-0010`), webhooks (`0007, 0008, 0011, 0015`), invitations (`0012`), projects and project-scoped keys (`0013`), social provider configs (`0014`), RBAC permissions and roles (`0016, 0017`), key expiry webhook tracking (`0018`), project frontend URL (`0019`), allowed origins (`0020`), runtime invitations (`0021`), social provider choices (`0022`), `managed_by` manifest tracking (`0023`), MultiFernet secret encryption backfill (`0024`), key types (`runtime` vs `management`) (`0025`), project passkey relying party ID (`passkey_rp_id`) (`0026`), project email config and transactional outbox task queue (`0027`), SHA-256 invitation token hashing backfill (`0028`).
-* **`hvt.apps.authentication` (15 migrations):** Initial audit logs (`0001-0005`), allauth verified email constraint drops (`0006-0007`), TOTP devices (`0010`), WebAuthn credentials and magic link tokens (`0011`), audit event expansion (`0012`), EncryptedTextField for TOTPDevice secret (`0013`), idempotent backfill of encrypted TOTP secrets (`0014`), TOTP backup codes model and audit events (`0015`).
+* **`hvt.apps.authentication` (18 migrations):** Initial audit logs (`0001-0005`), allauth verified email constraint drops (`0006-0007`), TOTP devices (`0010`), WebAuthn credentials and magic link tokens (`0011`), audit event expansion (`0012`), EncryptedTextField for TOTPDevice secret (`0013`), idempotent backfill of encrypted TOTP secrets (`0014`), TOTP backup codes model and audit events (`0015`), user sessions (`0016`), personal access tokens (`0017`), **DB-backed WebAuthn challenges (`0018`, Nov 14)** [VERIFIED `hvt/apps/authentication/migrations/`, RAN `manage.py migrate` -> Applying authentication.0018_webauthnchallenge... OK].
 
 ---
 
@@ -193,7 +197,7 @@ The following environment variables are recognized across `hvt/settings.py` and 
 | :--- | :--- | :--- |
 | `DEBUG` | Django Settings | Enables debug mode and relaxed local CORS/CSRF defaults |
 | `SECRET_KEY` | Django Settings | Symmetric cryptographic master secret for sessions and legacy token fallback |
-| `HVT_JWT_PRIVATE_KEY` | Authentication App | RSA 2048-bit private key PEM (or path) for asymmetric RS256 JWT signing |
+| `HVT_JWT_PRIVATE_KEY` | Authentication App | RSA 2048-bit private key PEM (or path) for asymmetric RS256 JWT signing. **Nov 14:** when unset in production, a persistent key is auto-generated at `BASE_DIR/jwt_signing_key.pem` (0600, atomic publish); a mistyped non-empty value raises `ImproperlyConfigured` [VERIFIED `hvt/apps/authentication/jwt_keys.py:71-142`] |
 | `HVT_JWT_PUBLIC_KEY` | Authentication App | RSA 2048-bit public key PEM (optional; auto-derived from private key) |
 | `HVT_JWT_KEY_ID` | Authentication App | Explicit Key ID (kid) stamped into token headers (default: sha256 fingerprint) |
 | `HVT_JWT_ISSUER` | Authentication App | Canonical JWT issuer URL (iss claim; default: FRONTEND_URL or api.hvts.app) |
@@ -275,3 +279,5 @@ The following environment variables are recognized across `hvt/settings.py` and 
 1. **Docker Compose Missing Encryption Keys (RESOLVED):** Resolved: Configured `HVT_ENCRYPTION_KEYS` and `HVT_JWT_PRIVATE_KEY` environment bindings in `docker-compose.yml` and added a dedicated `worker` container service running `python manage.py run_worker` for transactional outbox asynchronous task processing (emails and webhooks) [VERIFIED `docker-compose.yml:38-72`].
 2. **Zero Async Background Workers (RESOLVED in Step 6):** Initial implementation relied on ad-hoc detached Python threads (`threading.Thread`) for webhooks and emails. Step 6 implemented a resilient transactional database Outbox task engine (`OutboxTask` table) with `select_for_update(skip_locked=True)` worker concurrency, automated exponential backoff retries, stale lock reclamation, and management commands `process_outbox` and `run_worker` [VERIFIED `hvt/apps/organizations/tasks.py:193-249`].
 3. **Absence of User Workspace Join Table:** While the system allows users to belong to an organization and assigned to projects, there is no many-to-many model allowing a single runtime user to belong to multiple sub-workspaces or teams within a single project [VERIFIED `hvt/apps/users/models.py:49-63`].
+4. **LocMemCache × 3 Workers Is a Production Topology Trap (RESOLVED for passkeys Nov 14):** With `USE_REDIS_CACHE` unset, every Gunicorn worker has its own cache. Any state written to the cache in request A and read in request B (WebAuthn challenges, formerly) is a coin flip. Passkey challenges moved to the database (`WebAuthnChallenge`, migration 0018). Rate limiting and session hot-path caches still degrade to per-worker semantics until Redis is enabled [VERIFIED `hvt/settings.py:323-344`, `deploy/gunicorn.service:12`, `entrypoint.sh:30`].
+5. **Deployment Blocker: Missing HVT_JWT_PRIVATE_KEY (RESOLVED Nov 14):** Production `migrate` failed system check `hvt.E002` because the server `.env` lacked the key. `get_jwt_private_key_pem` now auto-generates a persistent shared key file in production; explicit configuration remains recommended [VERIFIED `hvt/apps/authentication/jwt_keys.py:109-142`, RAN `manage.py test tests.test_asymmetric_tokens` -> 25 OK].

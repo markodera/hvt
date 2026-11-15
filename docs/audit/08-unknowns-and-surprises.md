@@ -1,7 +1,7 @@
 # 08. Unknowns, Surprises & Document Contradictions
 
-**Commit Audited:** `1c05dcff9e9b9f723adfbce6ed02ed74d6358bb0`  
-**Date Audited:** `2026-11-05`  
+**Commit Audited:** `2331f4e6ac2a285041b9ceafef0ca1e2c18af68d` + uncommitted working-tree fixes  
+**Date Audited:** `2026-11-14` (prior pass: 2026-11-05)  
 **Auditor:** Automated Ground-Truth Technical Suite
 
 ---
@@ -84,3 +84,26 @@ In `hvt/apps/authentication/views.py:80-120`, user registration commits the `Use
 
 ### 4. Symmetric Token Architecture
 HVT signs all JWTs using symmetric `HS256` derived from Django's master `SECRET_KEY`. There is no asymmetric `RS256` key pair, no public JWKS endpoint (`/.well-known/jwks.json`), and no `iss` or `aud` claims. As a result, customer backend microservices cannot verify end-user tokens locally without possessing the master server secret key.
+*(Status Nov 14: RESOLVED — RS256 + JWKS + iss/aud shipped in Step 4; see chapter 03.)*
+
+---
+
+## NOVEMBER 14 UPDATE — new surprises found while fixing production issues
+
+### 5. Django JSONField's Default Encoder Rejects UUIDs (RESOLVED)
+`JSONField(encoder=None)` serializes via plain `json.dumps`, which raises `TypeError: Object of type UUID is not JSON serializable`. `AuditLog.log` received `{"credential_id": cred.id}` from control-plane passkey registration, so every successful registration crashed after the credential row was committed and returned 400 to the user — a zombie credential plus a missing audit entry. Fixed centrally with `json.loads(json.dumps(event_data or {}, default=str))` [VERIFIED `hvt/apps/authentication/models.py:255-259`, RAN `manage.py test tests.test_passkey_challenges` -> OK].
+
+### 6. API Key Prefixes Must Be Exactly 8 Characters
+`parse_api_key_components` slices `raw_key[:8]` as the prefix [VERIFIED `hvt/apps/authentication/backends.py:19-51`]. Test keys minted with shorter prefixes (e.g. 6 chars) silently fail authentication with 401 because the stored prefix never matches the parsed slice. Nothing validates prefix length at creation time in the test fixtures; this cost a debugging cycle [RAN tests with 6-char prefixes -> 401; with 8-char prefixes -> OK].
+
+### 7. LocMemCache × Gunicorn Workers Silently Broke Passkeys (RESOLVED)
+Production runs 3 workers with per-process LocMemCache (no `USE_REDIS_CACHE`), so WebAuthn challenges issued by worker A were invisible to worker B. Users saw "Passkey registration challenge expired or not found" seconds after starting a ceremony. Single-process dev and tests could never reproduce it. Challenges now live in `auth_webauthn_challenges` (migration 0018) [VERIFIED `hvt/settings.py:323-344`, `deploy/gunicorn.service:12`, `hvt/apps/authentication/models.py:360-401`].
+
+### 8. Deploy Env Guards Match Empty Values (OPEN)
+`grep -q "HVT_JWT_PRIVATE_KEY=" .env` in `.github/workflows/deploy.yml:47` and `deploy/deploy.sh:12` succeeds when the key exists but is empty, skipping generation. Recommended: `grep -Eq '^HVT_JWT_PRIVATE_KEY=.+'`. Same for `HVT_ENCRYPTION_KEYS` (deploy.yml:52, deploy.sh:17). CI not modified pending owner approval [VERIFIED both files].
+
+### 9. Marketing Copy Advertised Nonexistent Python/Go SDKs (RESOLVED)
+The landing footer, the landing quickstart tabs, and the In-Memory Engine feature page all referenced Python and Go SDKs (`from hvt import HVTClient`, `github.com/hvt-dev/hvt-go`) that do not exist — only `@hvt/sdk` (TypeScript) is published. Footer links removed; quickstart reduced to TypeScript + cURL; feature-page examples rewritten to honest JWKS verification with real libraries (PyJWT `PyJWKClient`, `golang-jwt` + `keyfunc`) [VERIFIED `hvt-fr/src/components/layout/Footer.jsx`, `hvt-fr/src/pages/landing/Landing.jsx`, `hvt-fr/src/pages/features/FeatureEnginePage.jsx`, RAN `npm run build` -> OK].
+
+### 10. Audit Chapter 03 Was Corrupted by a Prior Edit (REPAIRED)
+The entire chapter had been duplicated inside itself with mangled escapes and bell characters. Repaired by removing the duplicate block and preserving unique content [VERIFIED file diff, Nov 14].

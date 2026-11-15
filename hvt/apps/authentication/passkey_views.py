@@ -1,10 +1,10 @@
 import base64
 import json
-import uuid
+from datetime import timedelta
 from urllib.parse import urlparse
 
 from django.conf import settings
-from django.core.cache import cache
+from django.core.exceptions import ValidationError
 from django.utils import timezone
 from rest_framework import permissions, status, views
 from rest_framework.response import Response
@@ -25,7 +25,7 @@ from hvt.apps.authentication.identity import (
     get_control_plane_users_by_email,
     get_runtime_user_for_api_key,
 )
-from hvt.apps.authentication.models import AuditLog, UserPasskeyCredential
+from hvt.apps.authentication.models import AuditLog, UserPasskeyCredential, WebAuthnChallenge
 from hvt.apps.authentication.tokens import build_hvt_token_pair
 from hvt.apps.authentication.views import (
     CONTROL_PLANE_LOGIN_THROTTLES,
@@ -142,6 +142,48 @@ def _b64url_decode(data: str) -> bytes:
     return base64.urlsafe_b64decode(data + padding)
 
 
+CHALLENGE_TTL_SECONDS = 300
+
+
+def _issue_challenge(options_challenge: bytes, purpose: str, *, user=None, project=None) -> str:
+    """Store a ceremony challenge in the DB so any Gunicorn worker can verify it."""
+    WebAuthnChallenge.objects.filter(expires_at__lt=timezone.now()).delete()
+    record = WebAuthnChallenge.objects.create(
+        purpose=purpose,
+        user=user,
+        project=project,
+        challenge=_b64url_encode(options_challenge),
+        expires_at=timezone.now() + timedelta(seconds=CHALLENGE_TTL_SECONDS),
+    )
+    return str(record.id)
+
+
+def _lookup_challenge(challenge_key, purpose: str, *, user=None, project=None):
+    if not challenge_key:
+        return None
+    try:
+        record = WebAuthnChallenge.objects.get(
+            id=challenge_key, purpose=purpose, expires_at__gt=timezone.now()
+        )
+    except (WebAuthnChallenge.DoesNotExist, ValidationError, ValueError):
+        return None
+    if user is not None and record.user_id != user.id:
+        return None
+    if project is not None and record.project_id != project.id:
+        return None
+    return record
+
+
+def _latest_registration_challenge(purpose: str, *, user, project=None):
+    """Fallback for SDK versions that do not echo challenge_key back on verify."""
+    queryset = WebAuthnChallenge.objects.filter(
+        purpose=purpose, user=user, expires_at__gt=timezone.now()
+    )
+    if project is not None:
+        queryset = queryset.filter(project=project)
+    return queryset.order_by("-created_at").first()
+
+
 # ----------------------------------------------------------------------
 # Control Plane Passkey Views
 # ----------------------------------------------------------------------
@@ -183,8 +225,9 @@ class PasskeyRegisterOptionsView(views.APIView):
             timeout=60000,
         )
 
-        challenge_b64 = _b64url_encode(options.challenge)
-        cache.set(f"passkey_reg_{user.id}", challenge_b64, timeout=300)
+        challenge_key = _issue_challenge(
+            options.challenge, WebAuthnChallenge.Purpose.CONTROL_REGISTRATION, user=user
+        )
 
         AuditLog.log(
             event_type=AuditLog.EventType.PASSKEY_REGISTER_INITIATED,
@@ -194,6 +237,7 @@ class PasskeyRegisterOptionsView(views.APIView):
         )
 
         options_json = json.loads(webauthn.options_to_json(options))
+        options_json["challenge_key"] = challenge_key
         return Response(options_json, status=status.HTTP_200_OK)
 
 
@@ -205,12 +249,17 @@ class PasskeyRegisterVerifyView(views.APIView):
     @extend_schema(summary="Verify Passkey registration", tags=["Passkeys"])
     def post(self, request):
         user = request.user
-        expected_challenge = cache.get(f"passkey_reg_{user.id}")
-        if not expected_challenge:
+        challenge_record = _lookup_challenge(
+            request.data.get("challenge_key"),
+            WebAuthnChallenge.Purpose.CONTROL_REGISTRATION,
+            user=user,
+        ) or _latest_registration_challenge(WebAuthnChallenge.Purpose.CONTROL_REGISTRATION, user=user)
+        if not challenge_record:
             return Response(
                 {"error": "Passkey registration challenge expired or not found. Please retry.", "code": "challenge_expired"},
                 status=status.HTTP_400_BAD_REQUEST,
             )
+        expected_challenge = challenge_record.challenge
 
         rp_id = _resolve_rp_id(request)
         expected_origin = _resolve_expected_origin(request)
@@ -227,7 +276,7 @@ class PasskeyRegisterVerifyView(views.APIView):
                 require_user_verification=False,
             )
 
-            cache.delete(f"passkey_reg_{user.id}")
+            challenge_record.delete()
 
             credential_id_b64 = _b64url_encode(verification.credential_id)
             public_key_b64 = _b64url_encode(verification.credential_public_key)
@@ -280,9 +329,11 @@ class PasskeyAuthOptionsView(views.APIView):
         rp_id = _resolve_rp_id(request)
 
         allow_credentials = None
+        challenge_user = None
         if email:
             user = get_control_plane_users_by_email(email).first()
             if user:
+                challenge_user = user
                 creds = UserPasskeyCredential.objects.filter(user=user)
                 if creds.exists():
                     allow_credentials = [
@@ -297,9 +348,9 @@ class PasskeyAuthOptionsView(views.APIView):
             timeout=60000,
         )
 
-        challenge_b64 = _b64url_encode(options.challenge)
-        session_challenge_key = str(uuid.uuid4())
-        cache.set(f"passkey_auth_{session_challenge_key}", challenge_b64, timeout=300)
+        session_challenge_key = _issue_challenge(
+            options.challenge, WebAuthnChallenge.Purpose.CONTROL_AUTHENTICATION, user=challenge_user
+        )
 
         options_json = json.loads(webauthn.options_to_json(options))
         options_json["challenge_key"] = session_challenge_key
@@ -315,12 +366,15 @@ class PasskeyAuthVerifyView(views.APIView):
     @extend_schema(summary="Verify Passkey assertion and log in", tags=["Passkeys"])
     def post(self, request):
         challenge_key = request.data.get("challenge_key")
-        expected_challenge = cache.get(f"passkey_auth_{challenge_key}") if challenge_key else None
-        if not expected_challenge:
+        challenge_record = _lookup_challenge(
+            challenge_key, WebAuthnChallenge.Purpose.CONTROL_AUTHENTICATION
+        )
+        if not challenge_record:
             return Response(
                 {"error": "Authentication challenge expired or invalid. Please retry.", "code": "challenge_expired"},
                 status=status.HTTP_400_BAD_REQUEST,
             )
+        expected_challenge = challenge_record.challenge
 
         credential_data = request.data.get("credential", request.data)
         raw_cred_id = credential_data.get("id") or credential_data.get("rawId")
@@ -357,7 +411,7 @@ class PasskeyAuthVerifyView(views.APIView):
                 require_user_verification=False,
             )
 
-            cache.delete(f"passkey_auth_{challenge_key}")
+            challenge_record.delete()
 
             # Update signature counter & last used
             cred_record.sign_count = verification.new_sign_count
@@ -482,10 +536,12 @@ class RuntimePasskeyRegisterOptionsView(views.APIView):
             timeout=60000,
         )
 
-        challenge_b64 = _b64url_encode(options.challenge)
-        cache.set(f"runtime_passkey_reg_{user.id}", challenge_b64, timeout=300)
+        challenge_key = _issue_challenge(
+            options.challenge, WebAuthnChallenge.Purpose.RUNTIME_REGISTRATION, user=user, project=project
+        )
 
         options_json = json.loads(webauthn.options_to_json(options))
+        options_json["challenge_key"] = challenge_key
         return Response(options_json, status=status.HTTP_200_OK)
 
 
@@ -497,15 +553,23 @@ class RuntimePasskeyRegisterVerifyView(views.APIView):
     @extend_schema(summary="Verify Runtime Passkey registration", tags=["Runtime Passkeys"])
     def post(self, request):
         user = request.user
-        expected_challenge = cache.get(f"runtime_passkey_reg_{user.id}")
-        if not expected_challenge:
+        api_key = getattr(request, "auth", None)
+        project = getattr(api_key, "project", None) or user.project
+
+        challenge_record = _lookup_challenge(
+            request.data.get("challenge_key"),
+            WebAuthnChallenge.Purpose.RUNTIME_REGISTRATION,
+            user=user,
+            project=project,
+        ) or _latest_registration_challenge(
+            WebAuthnChallenge.Purpose.RUNTIME_REGISTRATION, user=user, project=project
+        )
+        if not challenge_record:
             return Response(
                 {"error": "Challenge expired or invalid.", "code": "challenge_expired"},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-
-        api_key = getattr(request, "auth", None)
-        project = getattr(api_key, "project", None) or user.project
+        expected_challenge = challenge_record.challenge
 
         rp_id = _resolve_rp_id(request, project)
         expected_origin = _resolve_expected_origin(request, project)
@@ -522,7 +586,7 @@ class RuntimePasskeyRegisterVerifyView(views.APIView):
                 require_user_verification=False,
             )
 
-            cache.delete(f"runtime_passkey_reg_{user.id}")
+            challenge_record.delete()
 
             credential_id_b64 = _b64url_encode(verification.credential_id)
             public_key_b64 = _b64url_encode(verification.credential_public_key)
@@ -589,9 +653,11 @@ class RuntimePasskeyAuthOptionsView(views.APIView):
         rp_id = _resolve_rp_id(request, project)
 
         allow_credentials = None
+        challenge_user = None
         if email:
             user = get_runtime_user_for_api_key(email, api_key)
             if user:
+                challenge_user = user
                 creds = UserPasskeyCredential.objects.filter(user=user)
                 if creds.exists():
                     allow_credentials = [
@@ -606,9 +672,12 @@ class RuntimePasskeyAuthOptionsView(views.APIView):
             timeout=60000,
         )
 
-        challenge_b64 = _b64url_encode(options.challenge)
-        session_challenge_key = str(uuid.uuid4())
-        cache.set(f"runtime_passkey_auth_{session_challenge_key}", challenge_b64, timeout=300)
+        session_challenge_key = _issue_challenge(
+            options.challenge,
+            WebAuthnChallenge.Purpose.RUNTIME_AUTHENTICATION,
+            user=challenge_user,
+            project=project,
+        )
 
         options_json = json.loads(webauthn.options_to_json(options))
         options_json["challenge_key"] = session_challenge_key
@@ -633,12 +702,17 @@ class RuntimePasskeyAuthVerifyView(views.APIView):
             )
 
         challenge_key = request.data.get("challenge_key")
-        expected_challenge = cache.get(f"runtime_passkey_auth_{challenge_key}") if challenge_key else None
-        if not expected_challenge:
+        challenge_record = _lookup_challenge(
+            challenge_key,
+            WebAuthnChallenge.Purpose.RUNTIME_AUTHENTICATION,
+            project=api_key.project,
+        )
+        if not challenge_record:
             return Response(
                 {"error": "Challenge expired or invalid.", "code": "challenge_expired"},
                 status=status.HTTP_400_BAD_REQUEST,
             )
+        expected_challenge = challenge_record.challenge
 
         credential_data = request.data.get("credential", request.data)
         raw_cred_id = credential_data.get("id") or credential_data.get("rawId")
@@ -671,7 +745,7 @@ class RuntimePasskeyAuthVerifyView(views.APIView):
                 require_user_verification=False,
             )
 
-            cache.delete(f"runtime_passkey_auth_{challenge_key}")
+            challenge_record.delete()
 
             cred_record.sign_count = verification.new_sign_count
             cred_record.last_used_at = timezone.now()

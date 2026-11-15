@@ -1,9 +1,9 @@
 # HVT Ground Truth Code Audit: Executive Summary
 
-**Commit Audited:** `1c05dcff9e9b9f723adfbce6ed02ed74d6358bb0` [VERIFIED git rev-parse HEAD]  
-**Branch:** `release/v0.2.0-prep` [VERIFIED git status]  
-**Date Audited:** November 5, 2026 [VERIFIED git log -1]  
-**Auditor Mode:** Read-Only Verification Engine  
+**Commit Audited:** `2331f4e6ac2a285041b9ceafef0ca1e2c18af68d` (backend) / `5bcfb09` (frontend `hvt-fr`) [VERIFIED git rev-parse HEAD]  
+**Branch:** `main` [VERIFIED git status]  
+**Date Audited:** November 14, 2026 (original baseline November 5, 2026) [VERIFIED git log -1]  
+**Auditor Mode:** Read-Only Verification Engine + Live Remediation Pass  
 
 ---
 
@@ -45,6 +45,23 @@ This report reflects code-verified reality extracted from direct source inspecti
 | **14** | **WebAuthn Multiple Customer Domain Support (RESOLVED in Step 5)**<br>Resolved in Step 5: WebAuthn RP ID resolution derived across multi-tenant customer domains, preview environments, localhost origins, CORS preflight options, and WebAuthn assertion ceremonies. Tested across 13 test suites. | Resolved Functional Limitation | [VERIFIED hvt/apps/authentication/passkey_views.py], [VERIFIED tests/test_passkey_origins.py] |
 | **15** | **Single Organization / Workspace Model**<br>Users belong to exactly one organization (`User.organization`). An end-user workspace construct (a user belonging to multiple companies within a customer's single project) does not exist in the data model today. | Roadmap Architecture Gap | [VERIFIED hvt/apps/users/models.py:49-55], [VERIFIED hvt/apps/organizations/views.py:309-312] |
 
+### November 14, 2026 Update: Production Bug-Fix Pass (Live-Verified)
+
+A remediation pass against the running stack (backend on `:8001` with seeded SQLite, frontend on `:5174`, browser automation + headless captures) produced the following new findings. Full evidence lives in `docs/audit/05-live-behavior.md` section 7 and `docs/audit/dashboard-audit.md` section 13.
+
+| # | Finding | Status | Evidence |
+| :--- | :--- | :--- | :--- |
+| **16** | **Passkey registration broken across Gunicorn workers.** WebAuthn challenges lived in per-process `LocMemCache`; with 3 workers, `options` and `verify` landed on different processes ("challenge expired or not found"). Replaced with DB-backed `WebAuthnChallenge` (migration `0018`, UUID challenge key, 300s TTL, single-use, purpose/user/project scoping). | RESOLVED | [VERIFIED hvt/apps/authentication/passkey_views.py:145-184], [RAN live options -> 200 + challenge row persisted; 186/186 tests OK] |
+| **17** | **Production deploy blocker: missing `HVT_JWT_PRIVATE_KEY`.** `jwt_keys.py` now atomically generates and persists an RSA key (mkstemp 0600 + fsync + `os.link`, race-safe) when the env key is unset in production, so `migrate` and Gunicorn boot succeed. Explicit env key still wins; a mistyped non-empty key fails loudly with `ImproperlyConfigured`. | RESOLVED | [VERIFIED hvt/apps/authentication/jwt_keys.py:71-142], [RAN tests/test_asymmetric_tokens.py -> 25 tests OK] |
+| **18** | **`AuditLog.log` crashed on UUID/datetime event data.** Django JSONField's default encoder raised `TypeError` on non-JSON-native types; event data is now normalized via `json.loads(json.dumps(..., default=str))`. | RESOLVED | [VERIFIED hvt/apps/authentication/models.py:255] |
+| **19** | **Login-page social buttons dead in production.** `Login.jsx` never fetched the provider list, so `startSocialSignIn` silently returned false (Signup worked because it fetched providers). Login now fetches providers and shows a toast when a provider is unconfigured. | RESOLVED | [VERIFIED hvt-fr/src/pages/auth/Login.jsx], [RAN browser click -> toast "Google sign-in is not available yet."] |
+| **20** | **Deploy env guards match empty values (OPEN).** `.github/workflows/deploy.yml:47,52` and `deploy/deploy.sh:12,17` use `grep -q '^HVT_JWT_PRIVATE_KEY='`, which passes on `HVT_JWT_PRIVATE_KEY=` (empty). Recommended fix: `grep -Eq '^HVT_JWT_PRIVATE_KEY=.+'`. CI/deploy scripts NOT modified pending approval. | OPEN — recommendation | [VERIFIED .github/workflows/deploy.yml:47,52; deploy/deploy.sh:12,17] |
+| **21** | **Frontend refresh tokens in `localStorage` (OPEN).** Contradicts the earlier dashboard-audit claim of cookie-only refresh storage; XSS-exfiltratable. Recommend moving refresh flow fully to the httpOnly cookie path. | OPEN — security finding | [VERIFIED hvt-fr/src/lib/hvt.js:113,148-149] |
+| **22** | **False Python/Go SDK claims removed.** Footer, landing quickstart tabs, and feature pages advertised SDKs that do not exist. Footer now lists the TypeScript SDK + HTTP API only; FastAPI/Go examples rewritten as real JWKS verification code (PyJWT `PyJWKClient`; `golang-jwt` + `keyfunc`), not fictional clients. | RESOLVED | [VERIFIED hvt-fr/src/components/layout/Footer.jsx, Landing.jsx, FeatureEnginePage.jsx], [RAN browser DOM checks] |
+| **23** | **Roles & App Access page unbounded length + silent truncation.** 150 permissions / 120 roles rendered fully (or truncated at `page_size: 100`). Now: full pagination in the API client, search, 6-row previews with show-all/show-less, collapsible badge groups; every record reachable. | RESOLVED | [VERIFIED hvt-fr/src/components/dashboard/ProjectAccessManager.jsx, src/api/organizations.js], [RAN browser: search, show-all -> 120 roles, page=2 fetches in backend log] |
+
+Additional UX fixes verified in the same pass: settings sidebar deep-links highlight exactly one item (`aria-current`), readable violet "Signup open" badge, API Keys button renamed "Create new API key", animated ASCII padlock hero with pause control and reduced-motion support. Backend suite: 186/186 OK (30.1s); frontend ESLint clean and production build passes.
+
 ---
 
 ## WHAT WE DON'T KNOW
@@ -78,3 +95,5 @@ This report reflects code-verified reality extracted from direct source inspecti
 8. **"How does HVT plan to support B2B SaaS applications where an end-user belongs to multiple customer workspaces (tenants) simultaneously when `User` only links to a single `organization` and single `project`?"**
 9. **"Why are TOTP secrets stored in plaintext in the database while social provider client secrets are encrypted with MultiFernet?"**
 10. **"Why does the codebase maintain both `schema.json` / `schema.yml` at the repository root and `hvt.schema.json` in CLI tests, and which schema is the true canonical specification?"**
+
+> **Status note (November 14, 2026):** Questions 2, 3, 4, 5, 6 and 7 are fully resolved and covered by tests/webhooks/SSRF/outbox/passkey suites (see findings 2-5 and 16 above and `docs/audit/03/04/06`). Question 1's "0-Test CI Blindspot" is resolved (`.github/workflows/ci.yml:79-84`). Questions 8 and 9 remain open as roadmap items. New open items from the November 14 pass: deploy-script empty-value guards (finding 20) and `localStorage` refresh-token storage (finding 21).

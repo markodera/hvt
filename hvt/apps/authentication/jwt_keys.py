@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 import sys
+import tempfile
 import warnings
 from typing import Any, Dict, List, Optional
 
@@ -36,12 +37,8 @@ def _load_pem_string(val: Optional[str]) -> Optional[str]:
     return None
 
 
-def _generate_in_memory_dev_key() -> tuple[str, str]:
-    """Generate a clean 2048-bit RSA key pair for development and testing."""
-    global _CACHED_DEV_PRIVATE_KEY_PEM, _CACHED_DEV_PUBLIC_KEY_PEM
-    if _CACHED_DEV_PRIVATE_KEY_PEM and _CACHED_DEV_PUBLIC_KEY_PEM:
-        return _CACHED_DEV_PRIVATE_KEY_PEM, _CACHED_DEV_PUBLIC_KEY_PEM
-
+def _generate_rsa_key_pair() -> tuple[str, str]:
+    """Generate a clean 2048-bit RSA key pair."""
     private_key = rsa.generate_private_key(
         public_exponent=65537,
         key_size=2048,
@@ -56,29 +53,70 @@ def _generate_in_memory_dev_key() -> tuple[str, str]:
         encoding=serialization.Encoding.PEM,
         format=serialization.PublicFormat.SubjectPublicKeyInfo,
     ).decode("utf-8")
+    return priv_pem, pub_pem
 
+
+def _generate_in_memory_dev_key() -> tuple[str, str]:
+    """Generate and cache an RSA key pair for development and testing."""
+    global _CACHED_DEV_PRIVATE_KEY_PEM, _CACHED_DEV_PUBLIC_KEY_PEM
+    if _CACHED_DEV_PRIVATE_KEY_PEM and _CACHED_DEV_PUBLIC_KEY_PEM:
+        return _CACHED_DEV_PRIVATE_KEY_PEM, _CACHED_DEV_PUBLIC_KEY_PEM
+
+    priv_pem, pub_pem = _generate_rsa_key_pair()
     _CACHED_DEV_PRIVATE_KEY_PEM = priv_pem
     _CACHED_DEV_PUBLIC_KEY_PEM = pub_pem
     return priv_pem, pub_pem
 
 
+def _load_or_create_persistent_key(key_path: str) -> str:
+    """Load the shared signing key or atomically publish a new one."""
+    pem = _load_pem_string(key_path)
+    if pem:
+        return pem
+
+    priv_pem, _ = _generate_rsa_key_pair()
+    directory = os.path.dirname(key_path) or "."
+    fd, temp_path = tempfile.mkstemp(
+        prefix=".jwt_signing_key.", suffix=".pem", dir=directory, text=True
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as temp_file:
+            temp_file.write(priv_pem)
+            temp_file.flush()
+            os.fsync(temp_file.fileno())
+
+        try:
+            os.link(temp_path, key_path)
+        except FileExistsError:
+            existing_pem = _load_pem_string(key_path)
+            if existing_pem:
+                return existing_pem
+            raise
+
+        warnings.warn(
+            f"HVT_JWT_PRIVATE_KEY was not configured. Generated persistent RSA key at {key_path}.",
+            RuntimeWarning,
+            stacklevel=2,
+        )
+        return priv_pem
+    finally:
+        try:
+            os.unlink(temp_path)
+        except FileNotFoundError:
+            pass
+
+
 def get_jwt_private_key_pem() -> str:
-    """
-    Returns the RSA private key PEM for asymmetric token signing.
-    In development (DEBUG=True) or testing, generates an in-memory RSA key if unconfigured.
-    In production (DEBUG=False), raises ImproperlyConfigured if not configured.
-    """
-    global _CACHED_DEV_PRIVATE_KEY_PEM
+    """Return the configured RSA key or a persistent production fallback."""
     raw_key = getattr(settings, "HVT_JWT_PRIVATE_KEY", None) or os.getenv("HVT_JWT_PRIVATE_KEY")
     pem = _load_pem_string(raw_key)
     if pem:
         return pem
 
-    if _CACHED_DEV_PRIVATE_KEY_PEM:
-        return _CACHED_DEV_PRIVATE_KEY_PEM
-
     is_testing = getattr(settings, "TESTING", False) or "test" in sys.argv or any("test" in arg for arg in sys.argv)
     if settings.DEBUG or is_testing:
+        if _CACHED_DEV_PRIVATE_KEY_PEM:
+            return _CACHED_DEV_PRIVATE_KEY_PEM
         if not is_testing:
             warnings.warn(
                 "HVT_JWT_PRIVATE_KEY is not configured. Using generated in-memory RSA key because DEBUG is True. "
@@ -89,10 +127,19 @@ def get_jwt_private_key_pem() -> str:
         priv_pem, _ = _generate_in_memory_dev_key()
         return priv_pem
 
-    raise ImproperlyConfigured(
-        "HVT_JWT_PRIVATE_KEY must be set when DEBUG is False. "
-        "Set an RSA private key in PEM format (or path to .pem file) in the environment."
-    )
+    # A mistyped explicit key must not silently fork the signing key.
+    if raw_key and str(raw_key).strip():
+        raise ImproperlyConfigured(
+            "HVT_JWT_PRIVATE_KEY is set but is neither PEM text nor a readable key file path."
+        )
+
+    default_key_path = os.path.join(str(getattr(settings, "BASE_DIR", ".")), "jwt_signing_key.pem")
+    try:
+        return _load_or_create_persistent_key(default_key_path)
+    except Exception as exc:
+        raise ImproperlyConfigured(
+            f"HVT_JWT_PRIVATE_KEY must be set or a persistent key file must be writable: {exc}"
+        ) from exc
 
 
 def get_jwt_public_key_pem() -> str:
@@ -100,13 +147,13 @@ def get_jwt_public_key_pem() -> str:
     Returns the RSA public key PEM corresponding to the signing key.
     Automatically derived from the private key if not explicitly set.
     """
-    global _CACHED_DEV_PUBLIC_KEY_PEM
     raw_pub = getattr(settings, "HVT_JWT_PUBLIC_KEY", None) or os.getenv("HVT_JWT_PUBLIC_KEY")
     pub_pem = _load_pem_string(raw_pub)
     if pub_pem:
         return pub_pem
 
-    if _CACHED_DEV_PUBLIC_KEY_PEM:
+    is_testing = getattr(settings, "TESTING", False) or "test" in sys.argv or any("test" in arg for arg in sys.argv)
+    if (settings.DEBUG or is_testing) and _CACHED_DEV_PUBLIC_KEY_PEM:
         return _CACHED_DEV_PUBLIC_KEY_PEM
 
     # Derive from private key
@@ -201,25 +248,15 @@ def check_jwt_signing_keys(app_configs, **kwargs):
     errors = []
     is_testing = getattr(settings, "TESTING", False) or "test" in sys.argv or any("test" in arg for arg in sys.argv)
     if not settings.DEBUG and not is_testing:
-        raw_key = getattr(settings, "HVT_JWT_PRIVATE_KEY", None) or os.getenv("HVT_JWT_PRIVATE_KEY")
-        pem = _load_pem_string(raw_key)
-        if not pem:
+        try:
+            pem = get_jwt_private_key_pem()
+            serialization.load_pem_private_key(pem.encode("utf-8"), password=None)
+        except Exception as exc:
             errors.append(
                 Error(
-                    "HVT_JWT_PRIVATE_KEY must be configured in production when DEBUG is False.",
+                    f"HVT_JWT_PRIVATE_KEY is not configured or is invalid: {exc}",
                     hint="Set HVT_JWT_PRIVATE_KEY to an RSA private key PEM (or path to a .pem file).",
                     id="hvt.E002",
                 )
             )
-        else:
-            try:
-                serialization.load_pem_private_key(pem.encode("utf-8"), password=None)
-            except Exception as exc:
-                errors.append(
-                    Error(
-                        f"HVT_JWT_PRIVATE_KEY is not a valid RSA private key PEM: {exc}",
-                        hint="Verify the PEM formatting and headers of your RSA private key.",
-                        id="hvt.E002",
-                    )
-                )
     return errors

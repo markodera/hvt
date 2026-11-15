@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
 import json
-import uuid
 from unittest.mock import MagicMock, patch
 
 from django.conf import settings
@@ -235,9 +234,19 @@ class RuntimePasskeyEndpointsOriginTests(TestCase):
             sign_count=0,
         )
 
-        from django.core.cache import cache
-        challenge_key = str(uuid.uuid4())
-        cache.set(f"runtime_passkey_auth_{challenge_key}", _b64url_encode(b"dummy_challenge"), timeout=300)
+        from datetime import timedelta
+
+        from django.utils import timezone
+
+        from hvt.apps.authentication.models import WebAuthnChallenge
+
+        challenge = WebAuthnChallenge.objects.create(
+            purpose=WebAuthnChallenge.Purpose.RUNTIME_AUTHENTICATION,
+            project=self.project,
+            challenge=_b64url_encode(b"dummy_challenge"),
+            expires_at=timezone.now() + timedelta(seconds=300),
+        )
+        challenge_key = str(challenge.id)
 
         payload = {
             "challenge_key": challenge_key,

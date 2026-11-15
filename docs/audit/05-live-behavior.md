@@ -1,7 +1,7 @@
 # 05. Live Behavioral Session & Runtime Verification
 
-**Commit Audited:** `1c05dcff9e9b9f723adfbce6ed02ed74d6358bb0`  
-**Date Audited:** `2026-11-05`  
+**Commit Audited:** `2331f4e6ac2a285041b9ceafef0ca1e2c18af68d` + uncommitted working-tree fixes (backend), `hvt-fr` `5bcfb09` + working-tree fixes (frontend)  
+**Date Audited:** `2026-11-14` (prior passes: 2026-11-05, 2026-11-09)  
 **Auditor:** Automated Ground-Truth Technical Suite
 
 ---
@@ -256,3 +256,32 @@ To eliminate the generic, homogenized "AI average" aesthetic:
 * \hvt-fr/src/components/layout/GlobalHeader.jsx\ [VERIFIED file:65-83]: Muted dark zinc test mode indicator.
 * \hvt-fr/src/pages/api-keys/ApiKeysPage.jsx\ [VERIFIED file:360-415, 520-670]: Clean zinc key types, white checkbox checks, and neutral privilege warnings.
 * Production build [RAN pm run build\ in \hvt-fr\ -> 0 errors, built in 31.51s].
+
+---
+
+### 7. Production Bug-Fix Pass & Live Browser Verification (November 14, 2026)
+
+Seven user-reported production issues were fixed and verified live against a seeded dev project (150 permissions, 120 roles) on `http://localhost:5174` (Vite) + `http://127.0.0.1:8001` (Django, migration 0018 applied).
+
+#### A. Fixes shipped (frontend `hvt-fr` working tree)
+
+1. **Login-page Google/GitHub OAuth silent no-op (FIXED):** `Login.jsx` never fetched the social provider list, so `startSocialSignIn(provider)` built a null URL and returned false silently; Signup worked because it passed providers. Login now runs the same `['control-plane-social-providers']` query, passes `providers` to `startSocialSignIn`, disables buttons while loading, and toasts "… sign-in is not available yet." when a provider is unconfigured [VERIFIED `hvt-fr/src/pages/auth/Login.jsx`, RAN browser click with empty local providers -> toast rendered, no silent failure].
+2. **Settings sidebar triple-highlight (FIXED):** Social Providers / Runtime Auth & Security / Roles & App Access shared one URL and `NavLink` ignores query strings, so all three lit up. Items now deep-link to `?tab=projects&section=<id>` with manual `useLocation` matching; exactly one item carries `aria-current="page"`; target sections have ids (`settings-section-social-providers`, `-runtime-auth`, `-app-access`) and smooth-scroll into view with `scroll-mt-24` [VERIFIED `hvt-fr/src/components/layout/ProjectSidebar.jsx`, `hvt-fr/src/pages/settings/SettingsPage.jsx`, RAN browser -> single active item per section, scroll landed on target].
+3. **Unreadable "Signup open" badge (FIXED):** conflicting classes (`text-zinc-950/10 text-zinc-200`) made text near-transparent on white. Now `border-violet-500/30 bg-violet-500/10 text-violet-300` [VERIFIED `hvt-fr/src/pages/settings/SettingsPage.jsx`, RAN browser screenshot -> readable violet badge].
+4. **Roles & App Access page extremely long (FIXED):** lists now paginate fully (page 1 + page 2 fetched; previously truncated at 100), render 6-row previews with search inputs ("Search 150 permissions...", "Search 120 roles..."), "Show all N" / "Show less" toggles, compact rows, collapsible per-role permission badges, and a filtered role-dialog picker [VERIFIED `hvt-fr/src/components/dashboard/ProjectAccessManager.jsx`, `hvt-fr/src/api/organizations.js`, RAN browser -> 150/120 reachable, search "perm.14" shows all 10 matches, show-all expands 120 roles, show-less returns to 6; backend log shows page=2 fetches].
+5. **API Keys button wording (FIXED):** "Issue new runtime API key" → "Create new API key" (header + empty state) [VERIFIED `hvt-fr/src/pages/api-keys/ApiKeysPage.jsx`, RAN browser -> both buttons read "Create new API key"].
+6. **Passkey "challenge expired or not found" (FIXED, backend):** DB-backed `WebAuthnChallenge` replaces per-process cache (see chapters 01/03/04). Live: options 200 with `challenge_key` + persisted row; verify with dummy credential fails at WebAuthn attestation parsing, not challenge lookup [RAN browser fetch + DB inspection].
+7. **Footer advertised nonexistent Go/Python SDKs (FIXED):** removed from `Footer.jsx`; also cleaned the same false claim from the landing quickstart (tabs now TYPESCRIPT + CURL only, copy updated) and rewrote the feature-page Python/Go examples to honest JWKS verification with real libraries (PyJWT `PyJWKClient`, `golang-jwt` + `keyfunc`) instead of fictional `hvt` SDK imports [VERIFIED `hvt-fr/src/components/layout/Footer.jsx`, `hvt-fr/src/pages/landing/Landing.jsx`, `hvt-fr/src/pages/features/FeatureEnginePage.jsx`, RAN browser -> footer has no Go/Python, quickstart tabs correct].
+
+#### B. Landing hero replacement (verified)
+
+* Animated raymarched ASCII padlock (`asciiLockRenderer.js` 44×34 grid, `AsciiLock.jsx` 30fps rAF) beside hero copy; static architecture terminal removed; Live Claims Evaluator moved to its own `#architecture` section; SEO title uses `|` not em dash [VERIFIED `hvt-fr/src/components/landing/`, `hvt-fr/src/pages/landing/Landing.jsx`].
+* Reduced-motion: static frame at t=1.6 with a Play control [RAN headless Chrome `--reduced` screenshot -> padlock + play button rendered].
+* Pause control toggles label and freezes frames; animation auto-pauses when the tab is hidden (`visibilitychange`) and when off-screen (IntersectionObserver) [RAN browser -> label toggles, frames frozen while paused, rAF stopped while hidden].
+* Mobile 390px hero renders without clipping [RAN headless screenshot].
+
+#### C. Verification evidence
+
+* Backend: `manage.py test tests` -> Ran 186 tests, OK (30.1s); `tests.test_passkey_challenges` + `tests.test_passkey_origins` -> 27 OK; `tests.test_asymmetric_tokens` -> 25 OK [RAN Nov 14].
+* Frontend: `npx eslint` clean on all changed files; `npm run build` -> built in ~23s (pre-existing chunk-size warning only) [RAN Nov 14].
+* Note: section 6 above contains escape-sequence corruption from a prior edit (backslash-mangled class names); content preserved as historical record [VERIFIED file inspection].

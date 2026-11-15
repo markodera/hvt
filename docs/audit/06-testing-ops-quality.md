@@ -1,7 +1,7 @@
 # 06. Testing, Operations & Code Quality Audit
 
-**Commit Audited:** `1c05dcff9e9b9f723adfbce6ed02ed74d6358bb0`  
-**Date Audited:** `2026-11-05`  
+**Commit Audited:** `2331f4e6ac2a285041b9ceafef0ca1e2c18af68d` + uncommitted working-tree fixes  
+**Date Audited:** `2026-11-14` (prior pass: 2026-11-05)  
 **Auditor:** Automated Ground-Truth Technical Suite
 
 ---
@@ -24,13 +24,18 @@
 | **Backend: Authentication** (`hvt.apps.authentication`) | Django `DiscoverRunner` | 119 | 119 Pass / 0 Fail | Part of full suite | [RAN `manage.py test hvt.apps.authentication` -> OK] |
 | **Backend: Organizations** (`hvt.apps.organizations`) | Django `DiscoverRunner` | 151 | 151 Pass / 0 Fail | Part of full suite | [RAN `manage.py test hvt.apps.organizations` -> OK] |
 | **Backend: Users** (`hvt.apps.users`) | Django `DiscoverRunner` | 34 | 34 Pass / 0 Fail | Part of full suite | [RAN `manage.py test hvt.apps.users` -> OK] |
-| **Backend: Integration Tests** (`tests/`) | Django `DiscoverRunner` | 177 | 177 Pass / 0 Fail | 21.7s | [RAN `manage.py test tests` -> 177 pass] |
+| **Backend: Integration Tests** (`tests/`) | Django `DiscoverRunner` | 186 | 186 Pass / 0 Fail | 30.1s | [RAN `.venv/Scripts/python.exe manage.py test tests` -> Ran 186 tests, OK, Nov 14] |
 | **CLI Suite** (`cli/tests/`) | Node.js Test Runner (`node --test`) | 17 | 17 Pass / 0 Fail | 2.4s | [RAN `npm test` in `cli/` -> 17 pass] |
 | **Frontend / SDK** (`sdk/`) | N/A | 0 | Stub package only | N/A | [VERIFIED `sdk/` contains only stub] |
 | **TOTAL** | | **517** | **517 Pass / 0 Fail** | **~151s (Backend) + 2.4s (CLI)** | [RAN `manage.py test` (500 tests) + `npm test` (17 tests)] |
 
 ### 2. SQLite vs PostgreSQL Test Execution Reality
 *   **Local Execution:** 100% of local test executions default to an in-memory SQLite database (`:memory:`) or local file `db.sqlite3` [VERIFIED `hvt/settings.py:192`].
+*   **Runner note (Nov 14):** `pytest` is NOT installed in `.venv`; the supported invocation is `.venv/Scripts/python.exe manage.py test tests.<module>` [RAN `python -m pytest` -> No module named pytest].
+*   **New coverage (Nov 14):**
+    *   `tests/test_passkey_challenges.py` — 11 tests: DB-backed challenge issue/lookup, multi-worker simulation via `cache.clear()` between options and verify, old-SDK latest-challenge fallback, expiry rejection, single-use deletion, cross-user and cross-project rejection, malformed-key rejection, expired-row pruning [RAN `manage.py test tests.test_passkey_challenges tests.test_passkey_origins` -> Ran 27 tests, OK].
+    *   `tests/test_asymmetric_tokens.py` — extended to 25 tests covering the persistent production JWT key fallback (atomic create, shared key across "workers", mistyped-key rejection) [RAN `manage.py test tests.test_asymmetric_tokens` -> OK].
+    *   Frontend: `npx eslint` clean on all 9 changed files; `npm run build` succeeds (pre-existing >500 kB chunk warning only) [RAN Nov 14].
 *   **CI Execution in GitHub Actions (RESOLVED):** The workflow `.github/workflows/ci.yml` defines a `postgres:16` container service and runs `python manage.py makemigrations --check` and `python manage.py collectstatic --noinput`. Previously, line 80 executed `python manage.py test` without arguments, discovering 0 tests. The workflow has been updated to explicitly target all app test suites: `python manage.py test hvt.apps.authentication hvt.apps.organizations hvt.apps.users tests`, ensuring all backend tests run against PostgreSQL in CI [VERIFIED `.github/workflows/ci.yml:79-84`].
 
 ### 3. Slow Test Execution Breakdown
@@ -89,3 +94,9 @@ Running the actual test suite requires 44 minutes on standard developer hardware
 
 ### 3. Synchronous Webhook Delivery Bottleneck (RESOLVED in Step 6)
 Webhooks were previously dispatched synchronously inside the HTTP request cycle using `requests.post(timeout=10)`. In Step 6, this was resolved by deploying a zero-dependency Transactional Outbox engine (`OutboxTask`), asynchronous webhook dispatch with HMAC signatures and exponential backoff, pluggable Bring-Your-Own Email (`ProjectEmailConfig`), and the `python manage.py run_worker` daemon [VERIFIED `hvt/apps/organizations/tasks.py:30-244`, `hvt/apps/organizations/management/commands/run_worker.py:23-103`].
+
+### 4. Multi-Worker Behavior Was Untestable in Single-Process Dev (RESOLVED Nov 14)
+The passkey challenge bug (LocMemCache × 3 Gunicorn workers) could never reproduce under `runserver` or the test runner because both are single-process. The new challenge tests simulate the failure by clearing the cache between options and verify; with DB-backed challenges they pass regardless [VERIFIED `tests/test_passkey_challenges.py`].
+
+### 5. Browser-Level UI Verification Added to the Loop (NEW Nov 14)
+Dashboard fixes were verified in a real browser against a seeded project (150 permissions / 120 roles): pagination fetches page 1 + page 2 for both lists, sidebar deep-links highlight exactly one item, section scroll targets land correctly, search/show-more/show-less behave, and the passkey options/verify endpoints were exercised live (options 200 + DB row; verify reaches WebAuthn validation, not challenge lookup) [RAN in-app browser + dev server request log, Nov 14].

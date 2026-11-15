@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 import json
+import os
+import tempfile
 import uuid
 import jwt
 from unittest.mock import patch
@@ -21,6 +23,8 @@ from hvt.apps.authentication.jwt_keys import (
     get_jwt_issuer,
     get_jwks,
     _load_pem_string,
+    _generate_in_memory_dev_key,
+    _generate_rsa_key_pair,
     check_jwt_signing_keys,
 )
 from hvt.apps.authentication.jwt_backend import HVTAsymmetricTokenBackend
@@ -301,18 +305,83 @@ class CrossProjectTokenIsolationTests(TestCase):
 class SystemCheckTests(TestCase):
     """Test Django system check check_jwt_signing_keys."""
 
+    @patch("hvt.apps.authentication.jwt_keys._CACHED_DEV_PUBLIC_KEY_PEM", None)
+    @patch("hvt.apps.authentication.jwt_keys._CACHED_DEV_PRIVATE_KEY_PEM", None)
     @patch("hvt.apps.authentication.jwt_keys.sys.argv", ["manage.py", "runserver"])
     @override_settings(DEBUG=False, TESTING=False, HVT_JWT_PRIVATE_KEY=None)
-    def test_check_fails_in_production_without_key(self):
-        with patch.dict("os.environ", {}, clear=True):
-            errors = check_jwt_signing_keys(None)
-            self.assertEqual(len(errors), 1)
-            self.assertEqual(errors[0].id, "hvt.E002")
+    def test_check_generates_persistent_production_key(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with override_settings(BASE_DIR=temp_dir), patch.dict("os.environ", {}, clear=True):
+                errors = check_jwt_signing_keys(None)
+                self.assertEqual(errors, [])
+
+                key_path = os.path.join(temp_dir, "jwt_signing_key.pem")
+                self.assertTrue(os.path.isfile(key_path))
+                with open(key_path, "r", encoding="utf-8") as key_file:
+                    stored_pem = key_file.read().strip()
+                serialization.load_pem_private_key(stored_pem.encode("utf-8"), password=None)
+                self.assertEqual(get_jwt_private_key_pem(), stored_pem)
+                self.assertEqual(check_jwt_signing_keys(None), [])
 
     @patch("hvt.apps.authentication.jwt_keys.sys.argv", ["manage.py", "runserver"])
     @override_settings(DEBUG=False, TESTING=False)
     def test_check_passes_in_production_with_valid_key(self):
-        priv_pem = get_jwt_private_key_pem()
+        priv_pem, _ = _generate_in_memory_dev_key()
         with override_settings(HVT_JWT_PRIVATE_KEY=priv_pem):
             errors = check_jwt_signing_keys(None)
             self.assertEqual(len(errors), 0)
+
+
+@patch("hvt.apps.authentication.jwt_keys._CACHED_DEV_PUBLIC_KEY_PEM", None)
+@patch("hvt.apps.authentication.jwt_keys._CACHED_DEV_PRIVATE_KEY_PEM", None)
+@patch("hvt.apps.authentication.jwt_keys.sys.argv", ["manage.py", "runserver"])
+@override_settings(DEBUG=False, TESTING=False, HVT_JWT_PRIVATE_KEY=None)
+class PersistentSigningKeyTests(TestCase):
+    """Production fallback key file must be shared, never replaced, and never mask bad config."""
+
+    def test_concurrent_publication_keeps_first_key(self):
+        winner_pem, _ = _generate_rsa_key_pair()
+
+        def publish_first(_source, destination):
+            with open(destination, "w", encoding="utf-8") as key_file:
+                key_file.write(winner_pem)
+            raise FileExistsError(destination)
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with override_settings(BASE_DIR=temp_dir), patch.dict("os.environ", {}, clear=True), patch(
+                "hvt.apps.authentication.jwt_keys.os.link", side_effect=publish_first
+            ):
+                self.assertEqual(get_jwt_private_key_pem(), winner_pem.strip())
+            self.assertEqual(os.listdir(temp_dir), ["jwt_signing_key.pem"])
+
+    def test_existing_invalid_key_file_is_reported_not_replaced(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            key_path = os.path.join(temp_dir, "jwt_signing_key.pem")
+            with open(key_path, "w", encoding="utf-8") as key_file:
+                key_file.write("not a key")
+
+            with override_settings(BASE_DIR=temp_dir), patch.dict("os.environ", {}, clear=True):
+                errors = check_jwt_signing_keys(None)
+
+            self.assertEqual([error.id for error in errors], ["hvt.E002"])
+            with open(key_path, "r", encoding="utf-8") as key_file:
+                self.assertEqual(key_file.read(), "not a key")
+
+    def test_missing_explicit_key_path_is_rejected(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            missing_path = os.path.join(temp_dir, "missing.pem")
+            with override_settings(BASE_DIR=temp_dir, HVT_JWT_PRIVATE_KEY=missing_path), patch.dict(
+                "os.environ", {}, clear=True
+            ):
+                errors = check_jwt_signing_keys(None)
+
+            self.assertEqual([error.id for error in errors], ["hvt.E002"])
+            self.assertEqual(os.listdir(temp_dir), [])
+
+    def test_unwritable_key_directory_is_reported(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            missing_dir = os.path.join(temp_dir, "missing")
+            with override_settings(BASE_DIR=missing_dir), patch.dict("os.environ", {}, clear=True):
+                errors = check_jwt_signing_keys(None)
+
+            self.assertEqual([error.id for error in errors], ["hvt.E002"])

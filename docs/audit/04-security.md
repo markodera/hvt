@@ -1,7 +1,7 @@
 # 04. Security Audit & Vulnerability Assessment
 
-**Commit Audited:** `1c05dcff9e9b9f723adfbce6ed02ed74d6358bb0`  
-**Date Audited:** `2026-11-05`  
+**Commit Audited:** `2331f4e6ac2a285041b9ceafef0ca1e2c18af68d` + uncommitted working-tree fixes  
+**Date Audited:** `2026-11-14` (prior pass: 2026-11-05)  
 **Auditor:** Automated Ground-Truth Technical Suite
 
 ---
@@ -103,7 +103,7 @@ HVT's webhook delivery engine now includes comprehensive multi-layer SSRF defens
 ### 11. Asymmetric Token Cryptography & Cross-Project Isolation [VERIFIED `hvt/apps/authentication/jwt_backend.py:23-150`, `hvt/apps/authentication/tokens.py:192-218`]
 * **Asymmetric RS256 Signing:** Backend uses 2048-bit RSA keys with Key ID (`kid`) headers. Client applications and microservices verify token authenticity using the public JWKS endpoint (`GET /.well-known/jwks.json`) without sharing master backend secrets.
 * **Cross-Project Isolation:** In multi-tenant environments, tokens issued for Project A are rejected when presented against endpoints belonging to Project B.
-* **Production Key Check:** System check `hvt.E002` prevents production startup without a valid `HVT_JWT_PRIVATE_KEY` PEM.
+* **Production Key Check (UPDATED Nov 14):** System check `hvt.E002` still guards production startup, but `get_jwt_private_key_pem` now auto-generates a persistent 0600 RSA key at `BASE_DIR/jwt_signing_key.pem` (atomic `mkstemp` + `os.link`) when `HVT_JWT_PRIVATE_KEY` is unset, so the check passes without manual key provisioning. A mistyped non-empty key raises `ImproperlyConfigured` rather than silently forking signing keys [VERIFIED `hvt/apps/authentication/jwt_keys.py:71-142, 244-259`].
 
 
 ### 12. Verified Social Account Linking [VERIFIED `hvt/apps/authentication/adapters.py:is_social_email_verified`]
@@ -122,6 +122,19 @@ HVT's webhook delivery engine now includes comprehensive multi-layer SSRF defens
 ### 15. User Enumeration Defense [VERIFIED `hvt/api/v1/serializers/users.py`]
 * Registration endpoints return identical response codes and timing regardless of account presence. For existing emails, an "account already exists" notification email is dispatched rather than returning a validation error.
 * Login failure responses return uniform generic credentials messages (`"Unable to log in with provided credentials."`) across missing users, bad passwords, wrong organizations, and unverified emails.
+
+### 16. WebAuthn Challenge Hardening (NEW Nov 14) [VERIFIED `hvt/apps/authentication/passkey_views.py:145-184`, `hvt/apps/authentication/models.py:360-401`]
+* Challenges moved from per-process cache to the `auth_webauthn_challenges` table (migration 0018), eliminating the multi-worker cache-miss failure that produced "challenge expired or not found" in production.
+* **Purpose scoping:** a registration challenge cannot be redeemed for authentication and vice versa (4 distinct purposes, control vs runtime).
+* **Principal scoping:** `_lookup_challenge` rejects challenges belonging to another user; runtime lookups additionally reject another project's challenge [RAN `manage.py test tests.test_passkey_challenges` -> 11 tests OK, incl. cross-user and cross-project rejection].
+* **Single-use + TTL:** rows are deleted on successful verification; 300-second expiry with indexed `expires_at`; expired rows pruned on issue.
+* **Malformed key rejection:** non-UUID `challenge_key` values are caught (`ValidationError`/`ValueError`) and treated as missing, never raising 500.
+
+### 17. AuditLog JSON Serialization Hardening (NEW Nov 14) [VERIFIED `hvt/apps/authentication/models.py:255-259`]
+* `AuditLog.log` normalizes `event_data` with `json.loads(json.dumps(event_data or {}, default=str))` before save. Previously a raw UUID in `event_data` (control-plane passkey registration) raised `TypeError` inside Django's JSONField adapter, turning successful credential creation into a 400 and losing the audit entry. Security-relevant events can no longer be dropped by serialization failures on UUID/datetime/Decimal values.
+
+### 18. Frontend Refresh-Token Storage Contradiction (NEW Nov 14) [VERIFIED `hvt-fr/src/lib/hvt.js:113, 148-149`]
+* The dashboard SPA persists the refresh token in `localStorage` (and reads it back on boot), despite the backend also issuing it as an HttpOnly cookie. An XSS in the dashboard origin could exfiltrate the long-lived refresh token. Recommendation: rely on the HttpOnly `refresh-token` cookie path exclusively and drop localStorage persistence [INFERRED risk; code path verified].
 
 ## WHAT WE DON'T KNOW (could not verify, and why)
 
@@ -158,3 +171,9 @@ The complete absence of TOTP recovery codes means any lost phone or deleted auth
 
 ### 8. Social Account Linking Security (RESOLVED in Step 2)
 * **Verified Email Enforcement:** `CustomSocialAccountAdapter.is_social_email_verified()` verifies that identity providers (Google, GitHub, Discord, Apple, Microsoft, GitLab) explicitly mark the subject email as verified before attaching it to an existing account, completely eliminating unverified email takeover vectors [VERIFIED `hvt/apps/authentication/adapters.py:260-320`, `tests/test_social_login_verification.py`].
+
+### 9. Per-Process Cache Made Passkey Challenges Unreliable (RESOLVED Nov 14)
+The default `LocMemCache` (no `USE_REDIS_CACHE`) combined with Gunicorn `--workers 3` meant WebAuthn challenges issued by one worker were invisible to the worker handling verify. This presented to users as a security error ("challenge expired or not found") when it was actually an availability bug. DB-backed challenges resolve it; the same cache topology still weakens rate limiting and session-cache hot paths in production until Redis is enabled [VERIFIED `hvt/settings.py:323-344`, `deploy/gunicorn.service:12`, `entrypoint.sh:30`].
+
+### 10. Deploy Workflow Env Guard Matches Empty Values (OPEN Nov 14)
+`.github/workflows/deploy.yml:47` uses `grep -q "HVT_JWT_PRIVATE_KEY=" .env`, which succeeds even when the value is empty (`HVT_JWT_PRIVATE_KEY=`). The same pattern exists in `deploy/deploy.sh`. Recommended fix: `grep -Eq '^HVT_JWT_PRIVATE_KEY=.+'` in both files. CI was NOT modified in this pass pending owner approval [VERIFIED `.github/workflows/deploy.yml:47`, `deploy/deploy.sh`].

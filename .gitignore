@@ -209,6 +209,10 @@ marimo/_static/
 marimo/_lsp/
 __marimo__/
 
+# Local JWT signing keys
+jwt_signing_key.pem
+.jwt_signing_key.*.pem
+
 # Local scratch and generated release artifacts
 .agent/
 tmp/

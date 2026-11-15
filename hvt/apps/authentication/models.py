@@ -1,4 +1,5 @@
 from django.utils import timezone
+import json
 import uuid
 from django.db import models
 from django.contrib.contenttypes.fields import GenericForeignKey
@@ -250,9 +251,12 @@ class AuditLog(models.Model):
             target_content_type = ContentType.objects.get_for_model(target)
             target_object_id = target.id
 
+        # JSONField's default encoder rejects UUID/datetime values; normalize before save.
+        safe_event_data = json.loads(json.dumps(event_data or {}, default=str))
+
         return cls.objects.create(
             event_type=event_type,
-            event_data=event_data or {},
+            event_data=safe_event_data,
             actor_user=actor_user,
             actor_api_key=actor_api_key,
             target_content_type=target_content_type,
@@ -351,6 +355,50 @@ class UserPasskeyCredential(models.Model):
 
     def __str__(self):
         return f"{self.name} for {self.user.email}"
+
+
+class WebAuthnChallenge(models.Model):
+    """
+    Single-use WebAuthn ceremony challenge. Persisted in the database rather
+    than the per-process cache so a challenge issued by one Gunicorn worker
+    can be verified by another.
+    """
+
+    class Purpose(models.TextChoices):
+        CONTROL_REGISTRATION = "control_registration", "Control Plane Registration"
+        CONTROL_AUTHENTICATION = "control_authentication", "Control Plane Authentication"
+        RUNTIME_REGISTRATION = "runtime_registration", "Runtime Registration"
+        RUNTIME_AUTHENTICATION = "runtime_authentication", "Runtime Authentication"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    user = models.ForeignKey(
+        "users.User",
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name="webauthn_challenges",
+    )
+    project = models.ForeignKey(
+        "organizations.Project",
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name="webauthn_challenges",
+    )
+    purpose = models.CharField(max_length=32, choices=Purpose.choices)
+    challenge = models.CharField(max_length=128, help_text="Base64URL-encoded challenge bytes")
+    expires_at = models.DateTimeField(db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "auth_webauthn_challenges"
+        ordering = ["-created_at"]
+
+    def is_valid(self):
+        return self.expires_at > timezone.now()
+
+    def __str__(self):
+        return f"{self.purpose} challenge {self.id}"
 
 
 class MagicLinkToken(models.Model):
